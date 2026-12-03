@@ -1,0 +1,80 @@
+// API Types
+export interface Workspace {
+  id: string;
+  name: string;
+  root_path: string;
+  permission_mode: 'read-only' | 'workspace-write' | 'trusted';
+  created_at: string;
+}
+
+export interface Session {
+  id: string;
+  workspace_id: string;
+  title?: string;
+  created_at: string;
+}
+
+export interface Message {
+  id: string;
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  timestamp: string;
+  tool_calls?: ToolCall[];
+  tool_results?: ToolResult[];
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, any>;
+}
+
+export interface ToolResult {
+  tool_call_id: string;
+  status: 'success' | 'error';
+  content: string;
+  error?: string;
+}
+
+export interface Run {
+  run_id: string;
+  session_id: string;
+  workspace_id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  user_message: string;
+  assistant_message?: string;
+  total_tokens: number;
+  error?: string;
+  created_at: string;
+}
+
+export interface CreateRunRequest {
+  user_message: string;
+  session_id?: string;
+}
+
+export interface CreateWorkspaceRequest {
+  name: string;
+  root_path: string;
+  permission_mode: string;
+}
+
+// SSE Event Types
+export interface SSEEvent {
+  type: 'message' | 'tool_call' | 'tool_result' | 'run_complete' | 'error';
+  data: any;
+}
+
+// UI State Types
+export interface ChatState {
+  messages: Message[];
+  isLoading: boolean;
+  error?: string;
+}
+
+export interface WorkspaceState {
+  workspaces: Workspace[];
+  currentWorkspace?: Workspace;
+  sessions: Session[];
+  currentSession?: Session;
+}
