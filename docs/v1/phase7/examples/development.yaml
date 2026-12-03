@@ -1,0 +1,89 @@
+schema_version: 1
+name: 需求澄清与多 Agent 开发
+inputs:
+  goal: string
+roles:
+  analyst: analyst-revision-example
+  planner: planner-revision-example
+  reviewer: reviewer-revision-example
+limits:
+  max_parallel: 2
+  max_leaf_executions: 64
+body:
+  id: root
+  kind: sequence
+  steps:
+    - id: clarify
+      kind: loop
+      max_iterations: 5
+      body:
+        id: round
+        kind: sequence
+        steps:
+          - id: analyze
+            kind: agent
+            role: analyst
+            instruction: 根据目标提出最需要澄清的问题。
+            bindings:
+              goal: {ref: inputs.goal}
+            output: {question: string}
+          - id: answer
+            kind: ask_user
+            question: 请补充需求
+            question_ref: {ref: nodes.analyze.question}
+            answer_type: text
+            output: {answer: string}
+          - id: refine
+            kind: agent
+            role: analyst
+            continuity: true
+            instruction: 结合当前回答和本节点历史，整理需求并判断是否完整。
+            bindings:
+              goal: {ref: inputs.goal}
+              answer: {ref: nodes.answer.answer}
+            output: {complete: boolean, requirements: string}
+      until: {op: eq, left: {ref: nodes.refine.complete}, right: true}
+    - id: confirm
+      kind: approval
+      question: 是否同意进入开发阶段（具体计划及写入仍需独立授权）？
+      output: {approved: boolean}
+    - id: route
+      kind: if
+      condition: {op: eq, left: {ref: nodes.confirm.approved}, right: true}
+      then:
+        id: develop
+        kind: sequence
+        steps:
+          - id: build
+            kind: task_group
+            role: planner
+            goal: 根据明确需求拆分并执行开发任务。
+            bindings:
+              requirements: {ref: nodes.refine.requirements}
+            output: {accepted_sha: string, report_id: string}
+          - id: inspect
+            kind: parallel
+            branches:
+              - id: review
+                kind: agent
+                role: reviewer
+                instruction: 检查集成结果与需求覆盖。
+                bindings:
+                  sha: {ref: nodes.build.accepted_sha}
+                  report: {ref: nodes.build.report_id}
+                output: {summary: string}
+              - id: evidence
+                kind: agent
+                role: reviewer
+                instruction: 核对真实测试证据并总结局限。
+                bindings:
+                  report: {ref: nodes.build.report_id}
+                output: {summary: string}
+      else:
+        id: declined
+        kind: agent
+        role: analyst
+        instruction: 总结已澄清需求，说明用户未批准开发。
+        bindings:
+          requirements: {ref: nodes.refine.requirements}
+        output: {summary: string}

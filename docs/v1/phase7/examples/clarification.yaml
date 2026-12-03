@@ -1,0 +1,26 @@
+schema_version: 1
+name: 需求澄清循环
+inputs: {goal: string}
+roles: {analyst: analyst-revision-example}
+limits: {max_parallel: 1, max_leaf_executions: 15}
+body:
+  id: clarify
+  kind: loop
+  max_iterations: 5
+  body:
+    id: round
+    kind: sequence
+    steps:
+      - id: question
+        kind: ask_user
+        question: 请补充需求、约束和验收标准；可以选择取消流程。
+        answer_type: text
+        output: {answer: string}
+      - id: analyst
+        kind: agent
+        role: analyst
+        continuity: true
+        instruction: 综合目标和本节点历次回答，判断需求是否足够完整并总结。
+        bindings: {goal: {ref: inputs.goal}, answer: {ref: nodes.question.answer}}
+        output: {complete: boolean, summary: string}
+  until: {op: eq, left: {ref: nodes.analyst.complete}, right: true}

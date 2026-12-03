@@ -1,0 +1,30 @@
+schema_version: 1
+name: 并行只读代码分析
+inputs: {goal: string}
+roles: {architecture: architecture-revision-example, security: security-revision-example}
+limits: {max_parallel: 2, max_leaf_executions: 8}
+body:
+  id: root
+  kind: sequence
+  steps:
+    - id: analyses
+      kind: parallel
+      branches:
+        - id: arch
+          kind: agent
+          role: architecture
+          instruction: 只读分析架构及模块依赖。
+          bindings: {goal: {ref: inputs.goal}}
+          output: {report: string}
+        - id: sec
+          kind: agent
+          role: security
+          instruction: 只读分析安全边界。
+          bindings: {goal: {ref: inputs.goal}}
+          output: {report: string}
+    - id: summary
+      kind: agent
+      role: architecture
+      instruction: 合并两份报告，明确证据与不确定性。
+      bindings: {architecture: {ref: nodes.arch.report}, security: {ref: nodes.sec.report}}
+      output: {summary: string}
