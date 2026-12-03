@@ -1,17 +1,92 @@
 # CodeHarness
 
-An AI-powered coding agent framework with security-first design.
+An AI-powered coding agent framework with multi-turn conversations and security-first design.
 
 ## Status
 
-**Version**: 0.1.0-alpha  
-**Branch**: `feat/P1-01-bootstrap`  
-**Tests**: 82 passing, 83% coverage  
-**Lines of Code**: 2651
+**Version**: 0.2.0  
+**Tests**: 91 passing, 71% coverage  
+**Lines of Code**: ~4,800
+
+### What's New in V0.2 🎉
+
+- **Multi-turn Conversations**: Continue conversations across multiple turns
+- **Interactive Mode**: REPL-style interface with Rich rendering
+- **Session Management**: Save and resume conversation history
+- **StateGraph Integration**: Full LangGraph StateGraph architecture
+- **Context Management**: Automatic token window management
+
+## Quick Start
+
+### Installation
+
+```bash
+# Clone the repository
+git clone <repo-url>
+cd CodeHarness
+
+# Run setup script
+./setup_verify.sh
+
+# Set your API key
+export OPENAI_API_KEY=sk-...
+```
+
+### Usage
+
+**Interactive Mode (New in V0.2)**:
+```bash
+# Start interactive conversation
+codeharness interactive
+
+# In interactive mode:
+You: What files are in this directory?
+Assistant: [lists files]
+
+You: Read main.py and explain it
+Assistant: [reads and explains]
+
+You: exit
+```
+
+**Single Command (V0.1 style)**:
+```bash
+codeharness start "Explain what this project does"
+```
+
+**Session Management**:
+```bash
+# List past sessions
+codeharness sessions
+
+# Resume a session
+codeharness resume <session-id>
+```
 
 ## Features
 
-### ✅ Implemented (MVP)
+### ✅ V0.2 Features (Current)
+
+- **LangGraph StateGraph**
+  - Full state-based execution
+  - Conditional routing (model → tool → model)
+  - Checkpoint support for resume capability
+  - Iteration limits and safeguards
+
+- **Multi-turn Conversations**
+  - Session history loaded from database
+  - Context window management (token limits)
+  - Smart message trimming (keeps recent + system)
+  - Conversation continuity across turns
+
+- **Enhanced CLI**
+  - Interactive REPL mode with Rich rendering
+  - Colored output with panels and tables
+  - Progress indicators (spinners)
+  - Session listing and management
+  - Graceful error handling
+
+### ✅ V0.1 Features (Stable)
 
 - **Infrastructure Layer**
   - SQLite database with SQLAlchemy 2.x (async)
@@ -36,38 +111,48 @@ An AI-powered coding agent framework with security-first design.
   - Tool call parsing and validation
   - Streaming support
 
-- **Agent Runtime Layer (Simplified)**
+- **Agent Runtime Layer**
   - ToolExecutor with authorization
   - Event system (EventBus)
-  - AgentService for execution coordination
-  - Basic model-tool execution loop
+  - AgentService (V0.1) and AgentServiceV2 (V0.2)
+  - Model-tool execution loop
 
 ### 🔄 Planned (Future Versions)
 
-- Full LangGraph StateGraph integration
-- Multi-turn conversations
-- User interaction (Interrupt nodes)
-- Context management and token budgets
+- Streaming responses in interactive mode
+- More tools (shell execution, git operations)
+- Plugin system for custom tools
+- Cost tracking and budgets
+- Performance optimization
 - Rich CLI with progress display
 - Permission-based authorization
 - Shell command execution (trusted mode)
 
 ## Architecture
 
-Five-layer architecture:
+Five-layer architecture with StateGraph on top (V0.2):
 
 ```
 ┌─────────────────────────────────────┐
-│   Interaction Layer (CLI)           │  ← User interface
+│   Interaction Layer (CLI)           │  ← Rich rendering, interactive mode
 ├─────────────────────────────────────┤
-│   Agent Layer (Runtime)             │  ← Execution loop
+│   Agent Layer (StateGraph)          │  ← LangGraph execution, multi-turn
 ├─────────────────────────────────────┤
-│   Context Layer                     │  ← Prompt building
+│   Context Layer (Session)           │  ← History management, token limits
 ├─────────────────────────────────────┤
-│   Workspace Layer (Tools)           │  ← File operations
+│   Workspace Layer (Tools)           │  ← File operations, 5 built-in tools
 ├─────────────────────────────────────┤
-│   Infrastructure Layer (Database)   │  ← Persistence
+│   Infrastructure Layer (Database)   │  ← SQLite persistence, repositories
 └─────────────────────────────────────┘
+```
+
+**V0.2 StateGraph Flow**:
+```
+User Input → Load History → StateGraph:
+                             ├─ model_node (call LLM)
+                             ├─ tool_node (execute tools)
+                             └─ should_continue (routing)
+                             → Assistant Response
 ```
 
 ## Project Structure
@@ -76,14 +161,20 @@ Five-layer architecture:
 src/codeharness/
 ├── infrastructure/      # Database, models, repositories, config
 ├── workspace/          # FileSystem, tools, registry
-├── agent/              # Model provider, executor, events, service
-├── context/            # (Future) Context building
-├── interaction/        # (Future) CLI rendering
-└── cli/                # Basic CLI entry point
+├── agent/              # StateGraph, nodes, service, session manager
+│   ├── graph.py        # StateGraph builder
+│   ├── nodes.py        # Node functions
+│   ├── service_v2.py   # Multi-turn service
+│   └── session_manager.py  # History & context
+├── context/            # (Future) Advanced context building
+├── interaction/        # (Future) Enhanced interactions
+└── cli/                # CLI with interactive mode
+    ├── main.py         # Commands
+    └── interactive.py  # REPL mode
 
 tests/
-├── unit/              # Unit tests (79 tests)
-└── e2e/               # Integration tests (3 tests)
+├── unit/              # Unit tests (91 tests)
+└── e2e/               # Integration tests (3 tests - to update)
 ```
 
 ## Installation
@@ -117,9 +208,10 @@ codeharness config
 
 ### Programmatic API
 
+**V0.2 with Multi-turn**:
 ```python
 from pathlib import Path
-from codeharness.agent.service import AgentService, RunRequest
+from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
 from codeharness.agent.openai_provider import OpenAIProvider
 from codeharness.workspace.filesystem import FileSystem
 from codeharness.workspace.builtin_tools import create_builtin_tools
@@ -135,22 +227,43 @@ for tool in create_builtin_tools(fs):
 
 model_provider = OpenAIProvider(
     api_key="your-api-key",
-    model="gpt-4o"
+    model="gpt-4o-mini"
 )
 
-# Create service (simplified example)
-service = AgentService(
+# Create service V2
+service = AgentServiceV2(
     model_provider=model_provider,
     tool_registry=tool_registry,
     # ... other dependencies
 )
 
-# Execute
+# First turn
+request = RunRequest(
+    workspace_path=workspace_path,
+    user_message="What files are in this directory?"
+)
+result1 = await service.execute(request)
+print(result1.assistant_message)
+
+# Continue conversation with history
+request2 = RunRequest(
+    workspace_path=workspace_path,
+    user_message="Read the main.py file",
+    session_id=result1.run_id  # Continue session
+)
+result2 = await service.execute(request2, load_history=True)
+print(result2.assistant_message)
+```
+
+**V0.1 (Single-turn, still supported)**:
+```python
+from codeharness.agent.service import AgentService, RunRequest
+
+service = AgentService(...)  # Same setup
 request = RunRequest(
     workspace_path=workspace_path,
     user_message="Read and summarize the main.py file"
 )
-
 result = await service.execute(request)
 print(result.assistant_message)
 ```
@@ -168,9 +281,19 @@ pytest --cov=src --cov-report=html
 pytest tests/unit/test_filesystem.py -v
 pytest tests/e2e/test_integration.py -v
 
+# Run V0.2 tests
+pytest tests/unit/test_graph.py -v
+pytest tests/unit/test_session_manager.py -v
+
 # Run with markers
 pytest -m "not slow"
 ```
+
+**Test Statistics**:
+- Total: 91 tests (all passing ✅)
+- V0.1: 82 tests
+- V0.2: 9 tests (StateGraph + Session)
+- Coverage: 71%
 
 ## Development
 
