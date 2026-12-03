@@ -12,6 +12,7 @@ from codeharness.agent.langchain_utils import (
     model_message_to_langchain,
 )
 from codeharness.agent.model import ModelMessage, ModelProvider
+from codeharness.agent.session_manager import ContextWindowManager, SessionHistory
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutor
 from codeharness.infrastructure.models import Run, RunStatus, Session
@@ -86,13 +87,16 @@ class AgentServiceV2:
         )
         self.graph: Any = graph_builder.build(checkpoint_path=checkpoint_path)
 
-    async def execute(self, request: RunRequest, max_iterations: int = 50) -> ExecutionResult:
+    async def execute(
+        self, request: RunRequest, max_iterations: int = 50, load_history: bool = False
+    ) -> ExecutionResult:
         """
         Execute a task using StateGraph.
 
         Args:
             request: Run request
             max_iterations: Maximum iterations
+            load_history: Whether to load session history for context
 
         Returns:
             Execution result
@@ -138,12 +142,27 @@ class AgentServiceV2:
         )
 
         try:
+            # Load session history if continuing conversation
+            messages = []
+            if load_history and request.session_id:
+                history = SessionHistory(request.session_id, self.run_repo)
+                await history.load(limit=10)
+                messages = history.get_messages()
+
+                # Trim if needed
+                context_manager = ContextWindowManager(max_tokens=8000)
+                if context_manager.should_trim(messages):
+                    messages = context_manager.trim_messages(messages)
+
             # Build initial state with LangChain messages
             user_message = ModelMessage(role="user", content=request.user_message)
             lc_user_message = model_message_to_langchain(user_message)
 
+            # Combine history with new message
+            all_messages = messages + [lc_user_message]
+
             initial_state: AgentState = {
-                "messages": [lc_user_message],
+                "messages": all_messages,
                 "pending_tool_calls": [],
                 "iteration": 0,
                 "max_iterations": max_iterations,
@@ -219,6 +238,8 @@ class AgentServiceV2:
         """
         Resume a session with a new message.
 
+        Automatically loads session history for context.
+
         Args:
             session_id: Session to resume
             user_message: New user message
@@ -229,6 +250,20 @@ class AgentServiceV2:
         """
         # Get session
         session = await self.session_repo.get(session_id)
+        if not session:
+            raise ValueError(f"Session not found: {session_id}")
+
+        # Create request with session_id to load history
+        request = RunRequest(
+            workspace_path=Path(session.workspace_id),  # Placeholder, not used
+            user_message=user_message,
+            session_id=session_id,
+            workspace_id=session.workspace_id,
+        )
+
+        # Execute with history loading
+        return await self.execute(request, max_iterations=max_iterations, load_history=True)
+
         if not session:
             raise ValueError(f"Session not found: {session_id}")
 
