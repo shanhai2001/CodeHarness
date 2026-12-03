@@ -125,8 +125,12 @@ async def test_agent_service_v2_single_turn(tmp_path: Path):
             result = await service.execute(request)
             await db_session.commit()
 
+            # Debug: Print error if any
+            if result.status == RunStatus.FAILED:
+                print(f"\n!!! Test failed with error: {result.error}")
+
             # Verify
-            assert result.status == RunStatus.COMPLETED
+            assert result.status == RunStatus.COMPLETED, f"Expected COMPLETED but got {result.status}. Error: {result.error}"
             assert result.assistant_message == "Hello! How can I help?"
             assert result.error is None
             assert result.total_tokens == 15

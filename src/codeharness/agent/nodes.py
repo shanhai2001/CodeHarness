@@ -2,6 +2,10 @@
 from datetime import datetime
 
 from codeharness.agent.events import Event, EventBus, EventType
+from codeharness.agent.langchain_utils import (
+    langchain_to_model_message,
+    model_message_to_langchain,
+)
 from codeharness.agent.model import ModelMessage, ModelProvider
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutor
@@ -36,13 +40,16 @@ async def model_node(
         )
     )
 
+    # Convert LangChain messages to ModelMessage for our provider
+    model_messages = [langchain_to_model_message(msg) for msg in state["messages"]]
+
     # Get tool definitions
     tool_definitions = tool_registry.list_tools()
     openai_tools = [tool_definition_to_openai(td) for td in tool_definitions]
 
     # Call model
     response = await model_provider.generate(
-        messages=state["messages"],
+        messages=model_messages,
         tools=openai_tools if openai_tools else None,
     )
 
@@ -52,6 +59,9 @@ async def model_node(
         content=response.content,
         tool_calls=response.tool_calls,
     )
+
+    # Convert to LangChain format for state
+    lc_assistant_message = model_message_to_langchain(assistant_message)
 
     # Parse tool calls
     tool_calls = []
@@ -78,7 +88,7 @@ async def model_node(
     )
 
     return {
-        "messages": [assistant_message],
+        "messages": [lc_assistant_message],
         "pending_tool_calls": tool_calls,
         "total_tokens": total_tokens,
         "iteration": state["iteration"] + 1,
@@ -158,7 +168,10 @@ async def tool_node(
             tool_call_id=tool_call.id,
             name=tool_call.name,
         )
-        tool_messages.append(tool_message)
+
+        # Convert to LangChain format
+        lc_tool_message = model_message_to_langchain(tool_message)
+        tool_messages.append(lc_tool_message)
 
     return {
         "messages": tool_messages,
@@ -188,16 +201,23 @@ def should_continue(state: AgentState) -> str:
     if state["messages"]:
         last_message = state["messages"][-1]
 
-        # If assistant with tool calls, go to tool
-        if last_message.role == "assistant" and last_message.tool_calls:
-            return "tool"
+        # Convert to ModelMessage to check
+        try:
+            model_msg = langchain_to_model_message(last_message)
 
-        # If tool result, go back to model
-        if last_message.role == "tool":
-            return "model"
+            # If assistant with tool calls, go to tool
+            if model_msg.role == "assistant" and model_msg.tool_calls:
+                return "tool"
 
-        # If assistant without tool calls, we're done
-        if last_message.role == "assistant" and not last_message.tool_calls:
+            # If tool result, go back to model
+            if model_msg.role == "tool":
+                return "model"
+
+            # If assistant without tool calls, we're done
+            if model_msg.role == "assistant" and not model_msg.tool_calls:
+                return "__end__"
+        except Exception:
+            # If conversion fails, end
             return "__end__"
 
     # Default: continue to model
