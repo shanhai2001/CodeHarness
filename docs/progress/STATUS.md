@@ -4,6 +4,7 @@
 - **阶段**: Phase 1 - 基础设施（2周）
 - **分支**: `feat/P1-01-bootstrap`
 - **最后更新**: 2024-12-03
+- **当前任务**: 任务 1.3 - 配置管理
 
 ---
 
@@ -63,21 +64,41 @@
 
 ---
 
-### 任务 1.2: 数据库层 🔄
-**状态**: 待开始
+### 任务 1.2: 数据库层 ✅
+**完成时间**: 2024-12-03  
+**提交**: `ece0105`
 
-#### 任务清单
-- [ ] 定义核心实体模型（Session, Run, Message, ToolCall）
-- [ ] SQLAlchemy 2.x 表定义
-- [ ] Alembic 初始化和迁移脚本
-- [ ] Repository 实现（SessionRepository, RunRepository）
-- [ ] 连接池配置（aiosqlite）
-- [ ] 事务管理
+#### 已完成
+- [x] 定义核心实体模型
+  - Workspace, Session, Run, Message, ToolExecution, Interaction, Event
+  - 状态枚举：RunStatus, ToolExecutionStatus, PermissionMode, etc.
+- [x] SQLAlchemy 2.x 表定义
+  - 8 个表：workspaces, sessions, runs, messages, tool_executions, interactions, events
+  - 外键约束和级联删除
+  - 部分索引优化查询（RUNNING/WAITING_USER 状态）
+  - CheckConstraint 确保数据完整性
+- [x] Repository 实现
+  - WorkspaceRepository - 工作空间管理
+  - SessionRepository - 会话 CRUD 和时间戳更新
+  - RunRepository - 运行状态管理和活跃运行查询
+  - ToolExecutionRepository - 工具执行跟踪
+- [x] 数据库管理（Database 类）
+  - 异步 SQLite + aiosqlite
+  - WAL 模式 + 外键强制执行
+  - 自动建表
+  - Session factory 和上下文管理
 
-#### 验收标准
-- [ ] 数据库能创建和迁移
-- [ ] Repository 有单元测试
-- [ ] 支持异步操作
+#### 验证结果
+```
+✅ 9 个测试全部通过（6 个数据库测试 + 3 个 CLI 测试）
+✅ 测试覆盖率 83%
+✅ 外键约束正确工作
+✅ Repository CRUD 操作验证通过
+✅ 异步操作正常工作
+```
+
+#### 未完成（延后）
+- [ ] Alembic 迁移脚本 - V0.1 使用自动建表，迁移在后续版本添加
 
 ---
 
@@ -100,15 +121,15 @@
 
 ## 下一步
 
-**优先任务**: 任务 1.2 - 数据库层
+**优先任务**: 任务 1.3 - 配置管理
 
 **关键要点**:
-1. 参考 `docs/V2/design/persistence.md` 设计
-2. 使用 SQLAlchemy 2.x 异步 API
-3. 表结构参考架构文档中的实体关系
-4. Repository 模式，不在 Agent 层直接用 ORM
+1. 使用 Pydantic Settings 管理配置
+2. 支持环境变量、YAML 文件、命令行参数
+3. 配置验证和默认值
+4. 工作空间配置文件 `.codeharness/config.yaml`
 
-**估算时间**: 2-3 天
+**估算时间**: 1-2 天
 
 ---
 
