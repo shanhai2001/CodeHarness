@@ -1,5 +1,21 @@
-"""Basic CLI entry point."""
+"""CLI entry point with working commands."""
+import asyncio
+import os
+from pathlib import Path
+
 import click
+
+from codeharness.agent.events import Event, EventBus, EventType
+from codeharness.agent.openai_provider import OpenAIProvider
+from codeharness.agent.service import AgentService, RunRequest
+from codeharness.agent.tool_executor import ToolExecutor
+from codeharness.infrastructure.config import CodeHarnessConfig
+from codeharness.infrastructure.database import Database
+from codeharness.infrastructure.models import RunStatus
+from codeharness.infrastructure.repositories import RunRepository, SessionRepository
+from codeharness.workspace.builtin_tools import create_builtin_tools
+from codeharness.workspace.filesystem import FileSystem
+from codeharness.workspace.tools import ToolRegistry
 
 
 @click.group()
@@ -11,13 +27,127 @@ def cli() -> None:
 
 @cli.command()
 @click.argument("prompt", required=False)
-def start(prompt: str | None) -> None:
+@click.option("--workspace", "-w", type=click.Path(exists=True), help="Workspace directory")
+@click.option("--model", "-m", default="gpt-4o", help="Model to use")
+def start(prompt: str | None, workspace: str | None, model: str) -> None:
     """Start a new coding session."""
-    click.echo("CodeHarness v0.1.0 - Infrastructure setup in progress")
-    if prompt:
-        click.echo(f"Prompt: {prompt}")
+    if not prompt:
+        prompt = click.prompt("What would you like me to do?")
+
+    # Determine workspace
+    if workspace:
+        workspace_path = Path(workspace).resolve()
     else:
-        click.echo("Interactive mode not yet implemented")
+        workspace_path = Path.cwd()
+
+    click.echo(f"🚀 CodeHarness v0.1.0-alpha")
+    click.echo(f"📁 Workspace: {workspace_path}")
+    click.echo(f"🤖 Model: {model}")
+    click.echo(f"💬 Prompt: {prompt}")
+    click.echo("")
+
+    # Check for API key
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        click.echo("❌ Error: OPENAI_API_KEY not set", err=True)
+        click.echo("Please set your OpenAI API key:", err=True)
+        click.echo("  export OPENAI_API_KEY=your-api-key", err=True)
+        return
+
+    # Run the agent
+    try:
+        asyncio.run(run_agent(workspace_path, prompt, model, api_key))
+    except KeyboardInterrupt:
+        click.echo("\n\n⚠️  Interrupted by user")
+    except Exception as e:
+        click.echo(f"\n❌ Error: {e}", err=True)
+
+
+async def run_agent(workspace_path: Path, prompt: str, model: str, api_key: str) -> None:
+    """Run the agent with given prompt."""
+    # Setup configuration
+    config = CodeHarnessConfig.from_workspace(workspace_path)
+    config.ensure_directories()
+
+    # Setup database
+    db = Database(config.get_database_path())
+    await db.initialize()
+
+    try:
+        # Setup repositories
+        async with db.get_session() as db_session:
+            session_repo = SessionRepository(db_session)
+            run_repo = RunRepository(db_session)
+
+            # Setup filesystem and tools
+            fs = FileSystem(workspace_path)
+            tool_registry = ToolRegistry()
+            for tool in create_builtin_tools(fs):
+                tool_registry.register(tool)
+
+            # Setup model provider
+            model_provider = OpenAIProvider(api_key=api_key, model=model)
+
+            # Setup tool executor
+            tool_executor = ToolExecutor(tool_registry)
+
+            # Setup event bus with handlers
+            event_bus = EventBus()
+
+            def print_event(event: Event) -> None:
+                """Print events to console."""
+                if event.type == EventType.MODEL_STARTED:
+                    click.echo("🧠 Calling model...")
+                elif event.type == EventType.MODEL_COMPLETED:
+                    if event.data.get("content"):
+                        click.echo(f"💭 {event.data['content']}")
+                    if event.data.get("tool_calls"):
+                        click.echo(f"🔧 Calling {event.data['tool_calls']} tools...")
+                elif event.type == EventType.TOOL_STARTED:
+                    click.echo(f"   → {event.data['tool']}({event.data.get('arguments', {})})")
+                elif event.type == EventType.TOOL_COMPLETED:
+                    click.echo(f"   ✓ Success")
+                elif event.type == EventType.TOOL_FAILED:
+                    click.echo(f"   ✗ Failed: {event.data.get('error')}", err=True)
+                elif event.type == EventType.RUN_COMPLETED:
+                    click.echo("\n✅ Done!")
+                elif event.type == EventType.RUN_FAILED:
+                    click.echo(f"\n❌ Failed: {event.data.get('error')}", err=True)
+
+            # Subscribe to all events
+            for event_type in EventType:
+                event_bus.subscribe(event_type, print_event)
+
+            # Create service
+            service = AgentService(
+                model_provider=model_provider,
+                tool_registry=tool_registry,
+                tool_executor=tool_executor,
+                session_repo=session_repo,
+                run_repo=run_repo,
+                event_bus=event_bus,
+            )
+
+            # Execute
+            click.echo("")
+            request = RunRequest(workspace_path=workspace_path, user_message=prompt)
+            result = await service.execute(request)
+
+            # Commit changes
+            await db_session.commit()
+
+            # Print result
+            click.echo("")
+            if result.status == RunStatus.COMPLETED:
+                if result.assistant_message:
+                    click.echo(f"📝 Response: {result.assistant_message}")
+            else:
+                click.echo(f"Status: {result.status.value}")
+
+            click.echo(f"\n🆔 Run ID: {result.run_id}")
+
+    finally:
+        await db.close()
 
 
 @cli.command()

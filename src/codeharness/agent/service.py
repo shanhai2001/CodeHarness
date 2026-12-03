@@ -24,6 +24,7 @@ class RunRequest:
     workspace_path: Path
     user_message: str
     session_id: str | None = None
+    workspace_id: str = "default"  # Workspace ID for database
 
 
 @dataclass
@@ -89,7 +90,7 @@ class AgentService:
         else:
             session = Session(
                 id=str(uuid.uuid4()),
-                workspace_id="default",
+                workspace_id=request.workspace_id,
                 agent_id="default",
                 thread_id=str(uuid.uuid4()),
                 title=request.user_message[:50],
