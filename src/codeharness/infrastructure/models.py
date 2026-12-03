@@ -1,0 +1,146 @@
+"""Domain models for CodeHarness."""
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from typing import Any
+
+
+class PermissionMode(str, Enum):
+    """Workspace permission modes."""
+
+    READ_ONLY = "read-only"
+    WORKSPACE_WRITE = "workspace-write"
+    TRUSTED = "trusted"
+
+
+class RunStatus(str, Enum):
+    """Run execution status."""
+
+    CREATED = "CREATED"
+    RUNNING = "RUNNING"
+    WAITING_USER = "WAITING_USER"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class ToolExecutionStatus(str, Enum):
+    """Tool execution status."""
+
+    PREPARED = "PREPARED"
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+
+
+class InteractionKind(str, Enum):
+    """User interaction types."""
+
+    SINGLE_CHOICE = "single_choice"
+    MULTI_CHOICE = "multi_choice"
+    TEXT = "text"
+    APPROVAL = "approval"
+
+
+class InteractionStatus(str, Enum):
+    """Interaction status."""
+
+    PENDING = "PENDING"
+    ANSWERED = "ANSWERED"
+
+
+@dataclass
+class Workspace:
+    """Workspace entity."""
+
+    id: str
+    name: str
+    root_path: str
+    permission_mode: PermissionMode
+    created_at: datetime
+    archived_at: datetime | None = None
+
+
+@dataclass
+class Session:
+    """Session entity."""
+
+    id: str
+    workspace_id: str
+    agent_id: str
+    thread_id: str
+    title: str | None
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None = None
+
+
+@dataclass
+class Run:
+    """Run entity."""
+
+    id: str
+    session_id: str
+    status: RunStatus
+    user_message: str | None
+    result: str | None
+    error: str | None
+    usage_total_tokens: int | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass
+class Message:
+    """Message entity."""
+
+    id: str
+    run_id: str
+    ordinal: int
+    role: str  # user, assistant, tool
+    content: str  # JSON serialized
+    created_at: datetime
+
+
+@dataclass
+class ToolExecution:
+    """Tool execution record."""
+
+    id: str
+    run_id: str
+    tool_call_id: str
+    tool_name: str
+    arguments_hash: str
+    status: ToolExecutionStatus
+    result: str | None  # JSON serialized
+    error: str | None
+    created_at: datetime
+    completed_at: datetime | None = None
+
+
+@dataclass
+class Interaction:
+    """User interaction record."""
+
+    id: str
+    run_id: str
+    kind: InteractionKind
+    question: str
+    options: str | None  # JSON serialized array
+    answer: str | None
+    status: InteractionStatus
+    created_at: datetime
+    answered_at: datetime | None = None
+
+
+@dataclass
+class Event:
+    """Event record."""
+
+    id: str
+    run_id: str
+    sequence: int
+    type: str
+    data: str  # JSON serialized
+    created_at: datetime
