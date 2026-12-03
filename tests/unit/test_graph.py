@@ -1,0 +1,353 @@
+"""Tests for LangGraph StateGraph implementation."""
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+from codeharness.agent.events import EventBus, EventType
+from codeharness.agent.graph import AgentGraphBuilder
+from codeharness.agent.model import ModelMessage, ModelResponse, ModelUsage
+from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
+from codeharness.agent.state import AgentState
+from codeharness.agent.tool_executor import ToolExecutor
+from codeharness.infrastructure.models import PermissionMode, RunStatus, Workspace
+from codeharness.infrastructure.repositories import (
+    RunRepository,
+    SessionRepository,
+    WorkspaceRepository,
+)
+from codeharness.workspace.builtin_tools import create_builtin_tools
+from codeharness.workspace.filesystem import FileSystem
+from codeharness.workspace.tools import ToolRegistry
+
+
+@pytest.mark.asyncio
+async def test_agent_graph_builds():
+    """Test that StateGraph builds without errors."""
+    # Setup minimal components
+    model_provider = AsyncMock()
+    tool_registry = ToolRegistry()
+    tool_executor = ToolExecutor(tool_registry)
+    event_bus = EventBus()
+
+    # Build graph
+    builder = AgentGraphBuilder(
+        model_provider=model_provider,
+        tool_registry=tool_registry,
+        tool_executor=tool_executor,
+        event_bus=event_bus,
+    )
+
+    graph = builder.build()
+
+    # Verify graph exists
+    assert graph is not None
+
+
+@pytest.mark.asyncio
+async def test_agent_service_v2_single_turn(tmp_path: Path):
+    """Test AgentServiceV2 with single-turn execution."""
+    # Setup workspace
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "test.txt").write_text("Test content")
+
+    # Setup database
+    from codeharness.infrastructure.database import Database
+
+    db_path = workspace / ".codeharness" / "app.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db = Database(db_path)
+    await db.initialize()
+
+    try:
+        async with db.get_session() as db_session:
+            # Create workspace
+            workspace_repo = WorkspaceRepository(db_session)
+            workspace_model = Workspace(
+                id="test-workspace",
+                name="Test Workspace",
+                root_path=str(workspace),
+                permission_mode=PermissionMode.WORKSPACE_WRITE,
+                created_at=datetime.now(),
+            )
+            await workspace_repo.create(workspace_model)
+            await db_session.commit()
+
+            # Setup repositories
+            session_repo = SessionRepository(db_session)
+            run_repo = RunRepository(db_session)
+
+            # Setup tools
+            fs = FileSystem(workspace)
+            tool_registry = ToolRegistry()
+            for tool in create_builtin_tools(fs):
+                tool_registry.register(tool)
+
+            tool_executor = ToolExecutor(tool_registry)
+
+            # Mock model provider
+            model_provider = AsyncMock()
+            model_provider.generate = AsyncMock(
+                return_value=ModelResponse(
+                    content="Hello! How can I help?",
+                    tool_calls=None,
+                    usage=ModelUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                    finish_reason="stop",
+                )
+            )
+
+            # Setup event bus
+            event_bus = EventBus()
+            events = []
+            for event_type in EventType:
+                event_bus.subscribe(event_type, lambda e: events.append(e))
+
+            # Create service
+            service = AgentServiceV2(
+                model_provider=model_provider,
+                tool_registry=tool_registry,
+                tool_executor=tool_executor,
+                session_repo=session_repo,
+                run_repo=run_repo,
+                event_bus=event_bus,
+            )
+
+            # Execute
+            request = RunRequest(
+                workspace_path=workspace,
+                user_message="Hello",
+                workspace_id="test-workspace",
+            )
+
+            result = await service.execute(request)
+            await db_session.commit()
+
+            # Verify
+            assert result.status == RunStatus.COMPLETED
+            assert result.assistant_message == "Hello! How can I help?"
+            assert result.error is None
+            assert result.total_tokens == 15
+
+            # Verify events
+            event_types = [e.type for e in events]
+            assert EventType.RUN_STARTED in event_types
+            assert EventType.MODEL_STARTED in event_types
+            assert EventType.MODEL_COMPLETED in event_types
+            assert EventType.RUN_COMPLETED in event_types
+
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_agent_service_v2_with_tool_call(tmp_path: Path):
+    """Test AgentServiceV2 with tool execution."""
+    # Setup workspace
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "data.txt").write_text("Important data here")
+
+    # Setup database
+    from codeharness.infrastructure.database import Database
+
+    db_path = workspace / ".codeharness" / "app.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db = Database(db_path)
+    await db.initialize()
+
+    try:
+        async with db.get_session() as db_session:
+            # Create workspace
+            workspace_repo = WorkspaceRepository(db_session)
+            workspace_model = Workspace(
+                id="test-workspace",
+                name="Test Workspace",
+                root_path=str(workspace),
+                permission_mode=PermissionMode.WORKSPACE_WRITE,
+                created_at=datetime.now(),
+            )
+            await workspace_repo.create(workspace_model)
+            await db_session.commit()
+
+            # Setup repositories
+            session_repo = SessionRepository(db_session)
+            run_repo = RunRepository(db_session)
+
+            # Setup tools
+            fs = FileSystem(workspace)
+            tool_registry = ToolRegistry()
+            for tool in create_builtin_tools(fs):
+                tool_registry.register(tool)
+
+            tool_executor = ToolExecutor(tool_registry)
+
+            # Mock model provider - first returns tool call, then final response
+            call_count = 0
+
+            async def mock_generate(*args, **kwargs):
+                nonlocal call_count
+                call_count += 1
+
+                if call_count == 1:
+                    # First call: return tool call
+                    return ModelResponse(
+                        content=None,
+                        tool_calls=[
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "read_file",
+                                    "arguments": '{"path": "data.txt"}',
+                                },
+                            }
+                        ],
+                        usage=ModelUsage(prompt_tokens=20, completion_tokens=10, total_tokens=30),
+                        finish_reason="tool_calls",
+                    )
+                else:
+                    # Second call: final response
+                    return ModelResponse(
+                        content="The file contains: Important data here",
+                        tool_calls=None,
+                        usage=ModelUsage(prompt_tokens=30, completion_tokens=15, total_tokens=45),
+                        finish_reason="stop",
+                    )
+
+            model_provider = AsyncMock()
+            model_provider.generate = mock_generate
+
+            # Setup event bus
+            event_bus = EventBus()
+            events = []
+            for event_type in EventType:
+                event_bus.subscribe(event_type, lambda e: events.append(e))
+
+            # Create service
+            service = AgentServiceV2(
+                model_provider=model_provider,
+                tool_registry=tool_registry,
+                tool_executor=tool_executor,
+                session_repo=session_repo,
+                run_repo=run_repo,
+                event_bus=event_bus,
+            )
+
+            # Execute
+            request = RunRequest(
+                workspace_path=workspace,
+                user_message="Read data.txt",
+                workspace_id="test-workspace",
+            )
+
+            result = await service.execute(request)
+            await db_session.commit()
+
+            # Verify
+            assert result.status == RunStatus.COMPLETED
+            assert "Important data here" in result.assistant_message
+            assert result.error is None
+            assert result.total_tokens == 75  # 30 + 45
+
+            # Verify events include tool execution
+            event_types = [e.type for e in events]
+            assert EventType.TOOL_STARTED in event_types
+            assert EventType.TOOL_COMPLETED in event_types
+
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_agent_service_v2_max_iterations(tmp_path: Path):
+    """Test that max iterations limit is enforced."""
+    # Setup workspace
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    # Setup database
+    from codeharness.infrastructure.database import Database
+
+    db_path = workspace / ".codeharness" / "app.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db = Database(db_path)
+    await db.initialize()
+
+    try:
+        async with db.get_session() as db_session:
+            # Create workspace
+            workspace_repo = WorkspaceRepository(db_session)
+            workspace_model = Workspace(
+                id="test-workspace",
+                name="Test Workspace",
+                root_path=str(workspace),
+                permission_mode=PermissionMode.WORKSPACE_WRITE,
+                created_at=datetime.now(),
+            )
+            await workspace_repo.create(workspace_model)
+            await db_session.commit()
+
+            # Setup repositories
+            session_repo = SessionRepository(db_session)
+            run_repo = RunRepository(db_session)
+
+            # Setup tools
+            fs = FileSystem(workspace)
+            tool_registry = ToolRegistry()
+            for tool in create_builtin_tools(fs):
+                tool_registry.register(tool)
+
+            tool_executor = ToolExecutor(tool_registry)
+
+            # Mock model that always returns tool calls (would loop forever)
+            model_provider = AsyncMock()
+            model_provider.generate = AsyncMock(
+                return_value=ModelResponse(
+                    content=None,
+                    tool_calls=[
+                        {
+                            "id": "call_loop",
+                            "type": "function",
+                            "function": {
+                                "name": "list_files",
+                                "arguments": '{"path": "."}',
+                            },
+                        }
+                    ],
+                    usage=ModelUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                    finish_reason="tool_calls",
+                )
+            )
+
+            # Setup event bus
+            event_bus = EventBus()
+
+            # Create service
+            service = AgentServiceV2(
+                model_provider=model_provider,
+                tool_registry=tool_registry,
+                tool_executor=tool_executor,
+                session_repo=session_repo,
+                run_repo=run_repo,
+                event_bus=event_bus,
+            )
+
+            # Execute with low max_iterations
+            request = RunRequest(
+                workspace_path=workspace,
+                user_message="List files",
+                workspace_id="test-workspace",
+            )
+
+            result = await service.execute(request, max_iterations=3)
+            await db_session.commit()
+
+            # Verify it stops at max iterations
+            assert result.status == RunStatus.COMPLETED
+            # Should stop after 3 iterations even though model wants to continue
+
+    finally:
+        await db.close()

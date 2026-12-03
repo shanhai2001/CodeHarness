@@ -1,0 +1,316 @@
+"""Agent service V2 with LangGraph StateGraph."""
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from codeharness.agent.events import Event, EventBus, EventType
+from codeharness.agent.graph import AgentGraphBuilder
+from codeharness.agent.model import ModelMessage, ModelProvider
+from codeharness.agent.state import AgentState
+from codeharness.agent.tool_executor import ToolExecutor
+from codeharness.infrastructure.models import Run, RunStatus, Session
+from codeharness.infrastructure.repositories import RunRepository, SessionRepository
+from codeharness.workspace.tools import ToolRegistry
+
+
+@dataclass
+class RunRequest:
+    """Request to start a new run."""
+
+    workspace_path: Path
+    user_message: str
+    session_id: str | None = None
+    workspace_id: str = "default"
+
+
+@dataclass
+class ExecutionResult:
+    """Result of a run execution."""
+
+    run_id: str
+    status: RunStatus
+    assistant_message: str | None
+    error: str | None
+    total_tokens: int
+
+
+class AgentServiceV2:
+    """
+    Agent service V2 with LangGraph StateGraph.
+
+    Supports multi-turn conversations and checkpoint/resume.
+    """
+
+    def __init__(
+        self,
+        model_provider: ModelProvider,
+        tool_registry: ToolRegistry,
+        tool_executor: ToolExecutor,
+        session_repo: SessionRepository,
+        run_repo: RunRepository,
+        event_bus: EventBus,
+        checkpoint_path: str | None = None,
+    ) -> None:
+        """
+        Initialize agent service V2.
+
+        Args:
+            model_provider: LLM provider
+            tool_registry: Tool registry
+            tool_executor: Tool executor
+            session_repo: Session repository
+            run_repo: Run repository
+            event_bus: Event bus
+            checkpoint_path: Path to checkpoint database
+        """
+        self.model_provider = model_provider
+        self.tool_registry = tool_registry
+        self.tool_executor = tool_executor
+        self.session_repo = session_repo
+        self.run_repo = run_repo
+        self.event_bus = event_bus
+        self.checkpoint_path = checkpoint_path
+
+        # Build graph
+        graph_builder = AgentGraphBuilder(
+            model_provider=model_provider,
+            tool_registry=tool_registry,
+            tool_executor=tool_executor,
+            event_bus=event_bus,
+        )
+        self.graph: Any = graph_builder.build(checkpoint_path=checkpoint_path)
+
+    async def execute(self, request: RunRequest, max_iterations: int = 50) -> ExecutionResult:
+        """
+        Execute a task using StateGraph.
+
+        Args:
+            request: Run request
+            max_iterations: Maximum iterations
+
+        Returns:
+            Execution result
+        """
+        # Create or get session
+        if request.session_id:
+            session = await self.session_repo.get(request.session_id)
+            if not session:
+                raise ValueError(f"Session not found: {request.session_id}")
+        else:
+            session = Session(
+                id=str(uuid.uuid4()),
+                workspace_id=request.workspace_id,
+                agent_id="default",
+                thread_id=str(uuid.uuid4()),
+                title=request.user_message[:50],
+                created_at=datetime.utcnow(),
+                updated_at=datetime.utcnow(),
+            )
+            await self.session_repo.create(session)
+
+        # Create run
+        run = Run(
+            id=str(uuid.uuid4()),
+            session_id=session.id,
+            status=RunStatus.RUNNING,
+            user_message=request.user_message,
+            result=None,
+            error=None,
+            usage_total_tokens=None,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        await self.run_repo.create(run)
+
+        # Publish start event
+        self.event_bus.publish(
+            Event(
+                type=EventType.RUN_STARTED,
+                timestamp=datetime.utcnow(),
+                data={"run_id": run.id, "message": request.user_message},
+            )
+        )
+
+        try:
+            # Build initial state
+            initial_state: AgentState = {
+                "messages": [ModelMessage(role="user", content=request.user_message)],
+                "pending_tool_calls": [],
+                "iteration": 0,
+                "max_iterations": max_iterations,
+                "workspace_id": request.workspace_id,
+                "session_id": session.id,
+                "run_id": run.id,
+                "total_tokens": 0,
+                "error": None,
+            }
+
+            # Execute graph
+            config = {"configurable": {"thread_id": session.thread_id}}
+            final_state = await self.graph.ainvoke(initial_state, config=config)
+
+            # Extract result
+            assistant_message = None
+            if final_state["messages"]:
+                for msg in reversed(final_state["messages"]):
+                    if msg.role == "assistant" and msg.content:
+                        assistant_message = msg.content
+                        break
+
+            # Update run
+            await self.run_repo.update_status(
+                run.id,
+                RunStatus.COMPLETED,
+                usage_total_tokens=final_state.get("total_tokens"),
+            )
+
+            # Publish completion
+            self.event_bus.publish(
+                Event(
+                    type=EventType.RUN_COMPLETED,
+                    timestamp=datetime.utcnow(),
+                    data={"run_id": run.id, "tokens": final_state.get("total_tokens", 0)},
+                )
+            )
+
+            return ExecutionResult(
+                run_id=run.id,
+                status=RunStatus.COMPLETED,
+                assistant_message=assistant_message,
+                error=None,
+                total_tokens=final_state.get("total_tokens", 0),
+            )
+
+        except Exception as e:
+            # Update run as failed
+            await self.run_repo.update_status(run.id, RunStatus.FAILED, error=str(e))
+
+            # Publish failure
+            self.event_bus.publish(
+                Event(
+                    type=EventType.RUN_FAILED,
+                    timestamp=datetime.utcnow(),
+                    data={"run_id": run.id, "error": str(e)},
+                )
+            )
+
+            return ExecutionResult(
+                run_id=run.id,
+                status=RunStatus.FAILED,
+                assistant_message=None,
+                error=str(e),
+                total_tokens=0,
+            )
+
+    async def resume(
+        self, session_id: str, user_message: str, max_iterations: int = 50
+    ) -> ExecutionResult:
+        """
+        Resume a session with a new message.
+
+        Args:
+            session_id: Session to resume
+            user_message: New user message
+            max_iterations: Maximum iterations
+
+        Returns:
+            Execution result
+        """
+        # Get session
+        session = await self.session_repo.get(session_id)
+        if not session:
+            raise ValueError(f"Session not found: {session_id}")
+
+        # Create new run
+        run = Run(
+            id=str(uuid.uuid4()),
+            session_id=session.id,
+            status=RunStatus.RUNNING,
+            user_message=user_message,
+            result=None,
+            error=None,
+            usage_total_tokens=None,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        await self.run_repo.create(run)
+
+        # Publish start event
+        self.event_bus.publish(
+            Event(
+                type=EventType.RUN_STARTED,
+                timestamp=datetime.utcnow(),
+                data={"run_id": run.id, "message": user_message, "resumed": True},
+            )
+        )
+
+        try:
+            # Build state with new message
+            new_state: AgentState = {
+                "messages": [ModelMessage(role="user", content=user_message)],
+                "pending_tool_calls": [],
+                "iteration": 0,
+                "max_iterations": max_iterations,
+                "workspace_id": session.workspace_id,
+                "session_id": session.id,
+                "run_id": run.id,
+                "total_tokens": 0,
+                "error": None,
+            }
+
+            # Execute with same thread_id to continue conversation
+            config = {"configurable": {"thread_id": session.thread_id}}
+            final_state = await self.graph.ainvoke(new_state, config=config)
+
+            # Extract result
+            assistant_message = None
+            if final_state["messages"]:
+                for msg in reversed(final_state["messages"]):
+                    if msg.role == "assistant" and msg.content:
+                        assistant_message = msg.content
+                        break
+
+            # Update run
+            await self.run_repo.update_status(
+                run.id,
+                RunStatus.COMPLETED,
+                usage_total_tokens=final_state.get("total_tokens"),
+            )
+
+            # Publish completion
+            self.event_bus.publish(
+                Event(
+                    type=EventType.RUN_COMPLETED,
+                    timestamp=datetime.utcnow(),
+                    data={"run_id": run.id, "tokens": final_state.get("total_tokens", 0)},
+                )
+            )
+
+            return ExecutionResult(
+                run_id=run.id,
+                status=RunStatus.COMPLETED,
+                assistant_message=assistant_message,
+                error=None,
+                total_tokens=final_state.get("total_tokens", 0),
+            )
+
+        except Exception as e:
+            await self.run_repo.update_status(run.id, RunStatus.FAILED, error=str(e))
+
+            self.event_bus.publish(
+                Event(
+                    type=EventType.RUN_FAILED,
+                    timestamp=datetime.utcnow(),
+                    data={"run_id": run.id, "error": str(e)},
+                )
+            )
+
+            return ExecutionResult(
+                run_id=run.id,
+                status=RunStatus.FAILED,
+                assistant_message=None,
+                error=str(e),
+                total_tokens=0,
+            )
