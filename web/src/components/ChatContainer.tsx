@@ -1,87 +1,203 @@
-import { useState, useRef, useEffect } from 'react';
-import { Send } from 'lucide-react';
+import { useState, useRef, useEffect, useCallback } from 'react';
+import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown } from 'lucide-react';
 import { useAppStore } from '../store';
-import { useCreateRun } from '../hooks/useApi';
-import { useSSE } from '../hooks/useSSE';
+import { useCreateRun, useSessionMessages } from '../hooks/useApi';
+import { ApiError } from '../services/api';
 import MessageList from './MessageList';
 import RunStatus from './RunStatus';
 import type { Message } from '../types';
 
+interface SpeechResultEvent extends Event {
+  results: ArrayLike<{ isFinal: boolean; [index: number]: { transcript: string } }>;
+  resultIndex: number;
+}
+
+interface SpeechRecognizer {
+  lang: string;
+  interimResults: boolean;
+  onresult: ((event: SpeechResultEvent) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+const SpeechRecognition = (window as typeof window & {
+  SpeechRecognition?: new () => SpeechRecognizer;
+  webkitSpeechRecognition?: new () => SpeechRecognizer;
+}).SpeechRecognition || (window as typeof window & {
+  webkitSpeechRecognition?: new () => SpeechRecognizer;
+}).webkitSpeechRecognition;
+
 export default function ChatContainer() {
-  const [input, setInput] = useState('');
-  const [currentRunId, setCurrentRunId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const speechRef = useRef<SpeechRecognizer | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const [showScrollButton, setShowScrollButton] = useState(false);
+
+  // Use ref to track user scroll intent, avoiding race conditions from state updates
+  const userScrolledAwayRef = useRef(false);
+  const shouldAutoScrollRef = useRef(true);
+
+  // Synchronous lock to prevent duplicate submissions
+  const submittingRef = useRef(false);
+
+  // Track which session/workspace a pending request belongs to
+  const pendingRequestContextRef = useRef<{ workspaceId: string; sessionId: string | null } | null>(null);
 
   const {
     currentWorkspace,
     currentSession,
+    setCurrentSession,
+    drafts,
+    setDraft,
     messages,
     addMessage,
+    setMessages,
     isLoading,
     setIsLoading,
     setError,
   } = useAppStore();
 
+  const draftKey = `${currentWorkspace?.id || ''}:${currentSession?.id || ''}`;
+  const input = drafts[draftKey] || '';
+  const setInput = (value: string | ((previous: string) => string)) => setDraft(draftKey, value);
+
   const createRun = useCreateRun(currentWorkspace?.id || '');
-
-  // SSE connection for streaming responses
-  const sseUrl = currentRunId && currentWorkspace
-    ? `/api/workspaces/${currentWorkspace.id}/runs/${currentRunId}/stream`
-    : null;
-
-  const { isConnected } = useSSE(sseUrl, {
-    onMessage: (event) => {
-      try {
-        const data = JSON.parse(event.data);
-
-        if (data.type === 'message') {
-          const assistantMessage: Message = {
-            id: data.id || Date.now().toString(),
-            role: 'assistant',
-            content: data.content,
-            timestamp: new Date().toISOString(),
-          };
-          addMessage(assistantMessage);
-        } else if (data.type === 'tool_call') {
-          // Handle tool calls
-          const toolMessage: Message = {
-            id: Date.now().toString(),
-            role: 'tool',
-            content: `Calling tool: ${data.tool_name}`,
-            timestamp: new Date().toISOString(),
-            tool_calls: [data],
-          };
-          addMessage(toolMessage);
-        } else if (data.type === 'run_complete') {
-          setIsLoading(false);
-          setCurrentRunId(null);
-        } else if (data.type === 'error') {
-          setError(data.message || 'An error occurred');
-          setIsLoading(false);
-          setCurrentRunId(null);
-        }
-      } catch (err) {
-        console.error('Failed to parse SSE event:', err);
-      }
-    },
-    onError: () => {
-      setError('Connection to server lost');
-      setIsLoading(false);
-    },
-  });
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
+  const history = useSessionMessages(currentWorkspace?.id || '', currentSession?.id || '');
+  const emptyConversation = messages.length === 0 && !currentSession && !isLoading;
 
   useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
+    if (currentSession && history.data) setMessages(history.data);
+  }, [currentSession, history.data, setMessages]);
+
+  const scrollToBottom = useCallback((smooth = true) => {
+    const element = messagesEndRef.current;
+    if (!element) return;
+    element.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
+  }, []);
+
+  // User scroll listener - only updates refs and button visibility
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+
+    let timeoutId: number | undefined;
+    const handleScroll = () => {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      timeoutId = window.setTimeout(() => {
+        const { scrollTop, scrollHeight, clientHeight } = container;
+        const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
+        const nearBottom = distanceFromBottom < 150;
+
+        // Track user intent via ref to avoid state-triggered re-renders
+        userScrolledAwayRef.current = !nearBottom;
+        shouldAutoScrollRef.current = nearBottom;
+        setShowScrollButton(!nearBottom && messages.length > 0);
+      }, 100);
+    };
+
+    container.addEventListener('scroll', handleScroll, { passive: true });
+
+    return () => {
+      container.removeEventListener('scroll', handleScroll);
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+    };
+  }, [messages.length]);
+
+  // Auto-scroll on new messages only if user hasn't scrolled away
+  useEffect(() => {
+    if (messages.length === 0) return;
+
+    // Check scroll intent before content grows to avoid misjudging position
+    if (shouldAutoScrollRef.current) {
+      scrollToBottom(false);
+    }
+  }, [messages, scrollToBottom]);
+
+  useEffect(() => {
+    const textarea = inputRef.current;
+    if (textarea) {
+      textarea.style.height = 'auto';
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 192)}px`;
+    }
+  }, [input]);
+
+  useEffect(() => {
+    if (!contextMenuOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!contextMenuRef.current?.contains(event.target as Node)) setContextMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [contextMenuOpen]);
+
+  useEffect(() => {
+    // Reset UI state when switching sessions/workspaces
+    // Do NOT reset isLoading/submittingRef/error - switching doesn't prove server task ended
+    setIsListening(false);
+    setContextMenuOpen(false);
+    setShowScrollButton(false);
+
+    // Reset scroll state when switching sessions
+    userScrolledAwayRef.current = false;
+    shouldAutoScrollRef.current = true;
+    scrollToBottom(false);
+
+    return () => {
+      const recognition = speechRef.current;
+      speechRef.current = null;
+      recognition?.abort();
+    };
+  }, [currentWorkspace?.id, currentSession?.id, scrollToBottom]);
+
+  const toggleDictation = () => {
+    if (speechRef.current) {
+      speechRef.current.stop();
+      return;
+    }
+    if (!SpeechRecognition) return;
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'zh-CN';
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      if (speechRef.current !== recognition) return;
+      const transcript = Array.from(event.results).slice(event.resultIndex)
+        .filter((result) => result.isFinal).map((result) => result[0].transcript).join('');
+      if (transcript) setInput((previous) => previous + transcript);
+    };
+    recognition.onerror = () => {
+      if (speechRef.current === recognition) setError('语音识别失败，请检查麦克风权限或网络连接。');
+    };
+    recognition.onend = () => {
+      if (speechRef.current === recognition) {
+        speechRef.current = null;
+        setIsListening(false);
+      }
+    };
+    speechRef.current = recognition;
+    try {
+      recognition.start();
+      setIsListening(true);
+    } catch {
+      speechRef.current = null;
+      setError('无法启动语音识别。');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!input.trim() || !currentWorkspace) return;
+
+    // Prevent duplicate submissions using synchronous ref check
+    // Also check store's isLoading in case of race conditions
+    if (submittingRef.current || isLoading) return;
 
     const userMessage: Message = {
       id: Date.now().toString(),
@@ -90,10 +206,16 @@ export default function ChatContainer() {
       timestamp: new Date().toISOString(),
     };
 
-    addMessage(userMessage);
-    setInput('');
+    // Lock immediately before any async operations
+    submittingRef.current = true;
     setIsLoading(true);
     setError(null);
+
+    // Track request context to prevent cross-session pollution
+    pendingRequestContextRef.current = {
+      workspaceId: currentWorkspace.id,
+      sessionId: currentSession?.id || null,
+    };
 
     try {
       const run = await createRun.mutateAsync({
@@ -101,11 +223,95 @@ export default function ChatContainer() {
         session_id: currentSession?.id,
       });
 
-      setCurrentRunId(run.run_id);
+      // Check if user switched sessions/workspaces during the request
+      // Use getState() to get current store state, not closure state
+      const currentState = useAppStore.getState();
+      const stillInSameContext =
+        pendingRequestContextRef.current?.workspaceId === currentState.currentWorkspace?.id &&
+        pendingRequestContextRef.current?.sessionId === (currentState.currentSession?.id || null);
+
+      if (!stillInSameContext) {
+        // User switched context - don't update UI, result is saved server-side
+        // Query invalidation in useCreateRun will refresh session list
+        console.log('Context switched during request, skipping UI update');
+        setIsLoading(false);
+        submittingRef.current = false;
+        pendingRequestContextRef.current = null;
+        return;
+      }
+
+      // Handle successful response
+      if (run.status === 'COMPLETED') {
+        // Add user message
+        addMessage(userMessage);
+
+        // Add assistant response
+        if (run.assistant_message) {
+          const assistantMessage: Message = {
+            id: `${run.run_id}-assistant`,
+            role: 'assistant',
+            content: run.assistant_message,
+            timestamp: new Date().toISOString(),
+          };
+          addMessage(assistantMessage);
+        }
+
+        // If this was a new session, select it only if we're still in the original context
+        // (already verified above, but check again for new session case)
+        if (!pendingRequestContextRef.current?.sessionId) {
+          setCurrentSession({
+            id: run.session_id,
+            workspace_id: run.workspace_id,
+            created_at: run.created_at.toString(),
+            title: undefined,
+          });
+        }
+
+        setInput(''); // Clear input only on success
+        setIsLoading(false);
+        submittingRef.current = false;
+        pendingRequestContextRef.current = null;
+      } else if (run.status === 'FAILED') {
+        // Run failed on server side
+        setError(run.error || '处理失败，请重试');
+        setIsLoading(false);
+        submittingRef.current = false;
+        pendingRequestContextRef.current = null;
+      }
 
     } catch (error) {
-      setError(error instanceof Error ? error.message : 'Failed to send message');
-      setIsLoading(false);
+      // Check context again - if switched, don't show error
+      const currentState = useAppStore.getState();
+      const stillInSameContext =
+        pendingRequestContextRef.current?.workspaceId === currentState.currentWorkspace?.id &&
+        pendingRequestContextRef.current?.sessionId === (currentState.currentSession?.id || null);
+
+      if (!stillInSameContext) {
+        console.log('Context switched during request error, skipping error display');
+        setIsLoading(false);
+        submittingRef.current = false;
+        pendingRequestContextRef.current = null;
+        return;
+      }
+
+      // Distinguish between definitive rejection and unknown state
+      const isStateUnknown = error instanceof ApiError && error.isStateUnknown;
+
+      if (isStateUnknown) {
+        // State unknown - keep lock and loading state to prevent blind retry
+        // User must check session history before deciding whether to retry
+        setError(error instanceof Error ? error.message : '发送状态未知，请检查会话记录');
+        // submittingRef.current remains true - no retry allowed
+        // isLoading remains true - UI stays in "sending" state
+        // Input is preserved so user can copy it if needed
+      } else {
+        // Definitive rejection - unlock and allow retry
+        setError(error instanceof Error ? error.message : '发送失败，请重试');
+        setIsLoading(false);
+        submittingRef.current = false;
+        pendingRequestContextRef.current = null;
+        // Input is preserved for retry
+      }
     }
   };
 
@@ -118,51 +324,125 @@ export default function ChatContainer() {
         </div>
       )}
 
+      {/* Top spacer for empty conversation centering */}
+      {emptyConversation && <div className="flex-1" />}
+
       {/* Messages area */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div ref={messagesContainerRef} className={`${emptyConversation ? (currentWorkspace ? 'relative -top-[16px]' : 'relative -top-[52px]') : 'flex-1 overflow-y-auto'} px-4 relative`}>
         {!currentWorkspace ? (
-          <div className="text-center text-gray-500 py-8">
-            <p className="text-lg">Please select a workspace to start</p>
+          <div className="text-center">
+            <h2 className="text-2xl font-medium mb-3">今天想聊点什么？</h2>
+            <p className="text-sm text-gray-500">选择一个工作空间以开始对话。</p>
           </div>
+        ) : emptyConversation ? (
+          <div className="text-center">
+            <h2 className="text-2xl font-medium leading-7 mt-2">今天想聊点什么？</h2>
+          </div>
+        ) : history.isError && currentSession ? (
+          <div role="alert" className="max-w-[768px] mx-auto pt-8 text-sm text-red-700">无法加载此会话。</div>
+        ) : history.isLoading && currentSession ? (
+          <div className="max-w-[768px] mx-auto pt-8 text-sm text-gray-500">正在加载会话…</div>
         ) : (
           <>
-            <MessageList messages={messages} />
-            <div ref={messagesEndRef} />
+            <div className="max-w-[768px] mx-auto pt-8"><MessageList messages={messages} /><div ref={messagesEndRef} /></div>
+            {showScrollButton && (
+              <div className="sticky bottom-4 left-0 right-0 flex justify-center pointer-events-none">
+                <button
+                  type="button"
+                  onClick={() => {
+                    userScrolledAwayRef.current = false;
+                    shouldAutoScrollRef.current = true;
+                    scrollToBottom();
+                  }}
+                  aria-label="滚动到底部"
+                  className="pointer-events-auto w-10 h-10 rounded-full bg-white border border-[#e8e8e8] shadow-lg flex items-center justify-center hover:bg-[#f1f1f1] transition-colors text-[#171717]"
+                >
+                  <ArrowDown size={20} />
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
 
       {/* Input area */}
-      <div className="border-t p-4">
-        <form onSubmit={handleSubmit} className="flex gap-2">
-          <input
-            type="text"
+      <div className={`px-4 pb-5 pt-2 shrink-0${emptyConversation ? (currentWorkspace ? ' relative top-[12px]' : ' relative -top-[52px]') : ''}`}>
+        <div className="max-w-[768px] mx-auto">
+        {!emptyConversation && <p className="text-center text-xs text-[#999] mb-2">CodeHarness 可能会出错。请核查重要信息。</p>}
+        <form onSubmit={handleSubmit} className="flex items-center gap-2 min-h-[52px] rounded-[28px] border border-[#e8e8e8] bg-white px-[7px] shadow-[0_2px_12px_rgba(0,0,0,0.06)]">
+          <div ref={contextMenuRef} className="relative shrink-0" onKeyDown={(event) => {
+            if (event.key === 'Escape') { setContextMenuOpen(false); event.currentTarget.querySelector('button')?.focus(); }
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=menuitem]'));
+              if (!items.length) return;
+              event.preventDefault();
+              const index = items.indexOf(document.activeElement as HTMLButtonElement);
+              const next = event.key === 'ArrowDown' ? (index + 1) % items.length : (index <= 0 ? items.length - 1 : index - 1);
+              items[next].focus();
+            }
+          }}>
+            <button type="button" aria-label="添加上下文" aria-expanded={contextMenuOpen} disabled={isLoading || !currentWorkspace} onClick={() => setContextMenuOpen((open) => !open)} className="p-2 rounded-full hover:bg-[#f1f1f1] disabled:opacity-40"><Plus size={20} /></button>
+            {contextMenuOpen && <div role="menu" className="absolute bottom-full left-0 mb-2 w-56 rounded-xl border border-[#e8e8e8] bg-white p-1.5 shadow-lg z-10">
+              <button type="button" role="menuitem" onClick={async () => {
+                try {
+                  const text = await navigator.clipboard.readText();
+                  setInput((previous) => previous + text);
+                  inputRef.current?.focus();
+                } catch { setError('无法读取剪贴板，请检查浏览器权限。'); }
+                setContextMenuOpen(false);
+              }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[#f1f1f1]"><Clipboard size={16} />粘贴剪贴板文本</button>
+              <button type="button" role="menuitem" onClick={() => {
+                if (currentWorkspace) setInput((previous) => previous + currentWorkspace.root_path);
+                setContextMenuOpen(false);
+                inputRef.current?.focus();
+              }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[#f1f1f1]"><Folder size={16} />插入工作空间路径</button>
+            </div>}
+          </div>
+          <textarea
+            ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
+            rows={1}
             placeholder={
               currentWorkspace
-                ? 'Type your message...'
-                : 'Select a workspace first'
+                ? '询问 CodeHarness'
+                : '请先选择工作空间'
             }
             disabled={isLoading || !currentWorkspace}
-            className="flex-1 px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
+            aria-label="Message"
+            className="flex-1 min-w-0 px-2 py-3 bg-transparent outline-none text-[15px] leading-6 placeholder:text-[#999] disabled:cursor-not-allowed resize-none max-h-48"
           />
+          {SpeechRecognition && <button type="button" onClick={toggleDictation} disabled={isLoading || !currentWorkspace} aria-label={isListening ? '停止语音输入' : '语音输入'} title={isListening ? '停止语音输入' : '语音输入（使用浏览器语音识别）'} className="p-2 rounded-full hover:bg-[#f1f1f1] disabled:opacity-40">
+            {isListening ? <Square size={20} /> : <Mic size={20} />}
+          </button>}
           <button
             type="submit"
             disabled={isLoading || !currentWorkspace || !input.trim()}
-            className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center gap-2"
+            aria-label="Send message"
+            className="w-9 h-9 shrink-0 rounded-full bg-[#171717] text-white flex items-center justify-center disabled:bg-[#d7d7d7] disabled:cursor-not-allowed"
           >
-            <Send size={18} />
-            Send
+            <ArrowUp size={20} />
           </button>
         </form>
-        {isConnected && (
-          <div className="text-xs text-green-600 mt-2 flex items-center gap-1">
-            <span className="w-2 h-2 bg-green-600 rounded-full animate-pulse"></span>
-            Connected
-          </div>
-        )}
+        {emptyConversation && currentWorkspace && <div className="mt-6 space-y-1 text-[#8f8f8f]">
+          <button type="button" onClick={() => { setInput('帮我了解这个项目的结构和主要功能'); inputRef.current?.focus(); }} className="flex w-full items-center gap-3 rounded-lg px-4 py-2 text-left text-sm hover:bg-[#f0f0f0] hover:text-[#333]">
+            <Compass size={19} /> 帮我了解这个项目的结构和主要功能
+          </button>
+          <button type="button" onClick={() => { setInput('帮我检查这个项目中可能存在的问题'); inputRef.current?.focus(); }} className="flex w-full items-center gap-3 rounded-lg px-4 py-2 text-left text-sm hover:bg-[#f0f0f0] hover:text-[#333]">
+            <Code2 size={19} /> 帮我检查这个项目中可能存在的问题
+          </button>
+        </div>}
+        </div>
       </div>
+
+      {/* Bottom spacer for empty conversation centering */}
+      {emptyConversation && <div className="flex-1" />}
     </div>
   );
 }

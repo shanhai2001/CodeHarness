@@ -1,8 +1,9 @@
 """Configuration management for CodeHarness."""
+import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +19,41 @@ class ModelConfig(BaseSettings):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Sampling temperature")
     max_tokens: int | None = Field(default=None, description="Maximum tokens in response")
     timeout: int = Field(default=60, description="Request timeout in seconds")
+
+    @model_validator(mode='after')
+    def apply_bailian_fallback(self) -> 'ModelConfig':
+        """
+        Apply bailian_* environment variables as fallback when CODEHARNESS_MODEL__* not set.
+
+        Uses model_fields_set to determine if a field was explicitly provided.
+        If explicit CODEHARNESS_MODEL__* variables are set (even to default values),
+        they take precedence. Otherwise, falls back to bailian_api_key, bailian_api_url,
+        bailian_model. If neither is set, uses default values.
+
+        This correctly handles:
+        - Explicit default values (not overridden)
+        - Explicit empty strings (not overridden)
+        - Unset fields (use bailian fallback)
+        """
+        # Apply bailian_api_key fallback only if api_key was not explicitly set
+        if 'api_key' not in self.model_fields_set:
+            bailian_api_key = os.environ.get("bailian_api_key")
+            if bailian_api_key:
+                self.api_key = bailian_api_key
+
+        # Apply bailian_api_url fallback only if base_url was not explicitly set
+        if 'base_url' not in self.model_fields_set:
+            bailian_api_url = os.environ.get("bailian_api_url")
+            if bailian_api_url:
+                self.base_url = bailian_api_url
+
+        # Apply bailian_model fallback only if model was not explicitly set
+        if 'model' not in self.model_fields_set:
+            bailian_model = os.environ.get("bailian_model")
+            if bailian_model:
+                self.model = bailian_model
+
+        return self
 
 
 class WorkspaceConfig(BaseSettings):

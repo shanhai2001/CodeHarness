@@ -100,12 +100,21 @@ class AgentServiceV2:
 
         Returns:
             Execution result
+
+        Raises:
+            ValueError: If session not found or workspace mismatch
         """
         # Create or get session
         if request.session_id:
             session = await self.session_repo.get(request.session_id)
             if not session:
                 raise ValueError(f"Session not found: {request.session_id}")
+            # Verify workspace match to prevent cross-workspace access
+            if session.workspace_id != request.workspace_id:
+                raise ValueError(
+                    f"Session {request.session_id} belongs to workspace "
+                    f"{session.workspace_id}, not {request.workspace_id}"
+                )
         else:
             session = Session(
                 id=str(uuid.uuid4()),
@@ -145,9 +154,25 @@ class AgentServiceV2:
             # Load session history if continuing conversation
             messages = []
             if load_history and request.session_id:
-                history = SessionHistory(request.session_id, self.run_repo)
-                await history.load(limit=10)
-                messages = history.get_messages()
+                # Load past runs excluding current one to prevent duplication
+                past_runs = await self.run_repo.list_by_session(
+                    session.id, limit=10, exclude_run_id=run.id
+                )
+
+                # Sort by created_at (oldest first) to build chronological history
+                past_runs.sort(key=lambda r: r.created_at)
+
+                # Build message history
+                for past_run in past_runs:
+                    # Add user message
+                    if past_run.user_message:
+                        user_msg = ModelMessage(role="user", content=past_run.user_message)
+                        messages.append(model_message_to_langchain(user_msg))
+
+                    # Add assistant response (if completed)
+                    if past_run.result:
+                        assistant_msg = ModelMessage(role="assistant", content=past_run.result)
+                        messages.append(model_message_to_langchain(assistant_msg))
 
                 # Trim if needed
                 context_manager = ContextWindowManager(max_tokens=8000)
@@ -189,17 +214,21 @@ class AgentServiceV2:
                     except Exception:
                         continue
 
-            # Update run
-            await self.run_repo.update_status(run.id, RunStatus.COMPLETED)
-            # Update tokens separately via direct SQL if needed
-            # For now, just mark as completed
+            # Update run with complete result in single transaction
+            total_tokens = final_state.get("total_tokens", 0)
+            await self.run_repo.update_result(
+                run.id,
+                status=RunStatus.COMPLETED,
+                result=assistant_message,
+                total_tokens=total_tokens,
+            )
 
             # Publish completion
             self.event_bus.publish(
                 Event(
                     type=EventType.RUN_COMPLETED,
                     timestamp=datetime.utcnow(),
-                    data={"run_id": run.id, "tokens": final_state.get("total_tokens", 0)},
+                    data={"run_id": run.id, "tokens": total_tokens},
                 )
             )
 
@@ -208,12 +237,14 @@ class AgentServiceV2:
                 status=RunStatus.COMPLETED,
                 assistant_message=assistant_message,
                 error=None,
-                total_tokens=final_state.get("total_tokens", 0),
+                total_tokens=total_tokens,
             )
 
         except Exception as e:
-            # Update run as failed
-            await self.run_repo.update_status(run.id, RunStatus.FAILED, error=str(e))
+            # Update run as failed with error
+            await self.run_repo.update_result(
+                run.id, status=RunStatus.FAILED, error=str(e)
+            )
 
             # Publish failure
             self.event_bus.publish(
@@ -263,103 +294,3 @@ class AgentServiceV2:
 
         # Execute with history loading
         return await self.execute(request, max_iterations=max_iterations, load_history=True)
-
-        if not session:
-            raise ValueError(f"Session not found: {session_id}")
-
-        # Create new run
-        run = Run(
-            id=str(uuid.uuid4()),
-            session_id=session.id,
-            status=RunStatus.RUNNING,
-            user_message=user_message,
-            result=None,
-            error=None,
-            usage_total_tokens=None,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
-        )
-        await self.run_repo.create(run)
-
-        # Publish start event
-        self.event_bus.publish(
-            Event(
-                type=EventType.RUN_STARTED,
-                timestamp=datetime.utcnow(),
-                data={"run_id": run.id, "message": user_message, "resumed": True},
-            )
-        )
-
-        try:
-            # Build state with new message (LangChain format)
-            user_message = ModelMessage(role="user", content=user_message)
-            lc_user_message = model_message_to_langchain(user_message)
-
-            new_state: AgentState = {
-                "messages": [lc_user_message],
-                "pending_tool_calls": [],
-                "iteration": 0,
-                "max_iterations": max_iterations,
-                "workspace_id": session.workspace_id,
-                "session_id": session.id,
-                "run_id": run.id,
-                "total_tokens": 0,
-                "error": None,
-            }
-
-            # Execute with same thread_id to continue conversation
-            config = {"configurable": {"thread_id": session.thread_id}}
-            final_state = await self.graph.ainvoke(new_state, config=config)
-
-            # Extract result (convert LangChain messages back)
-            assistant_message = None
-            if final_state["messages"]:
-                for msg in reversed(final_state["messages"]):
-                    try:
-                        model_msg = langchain_to_model_message(msg)
-                        if model_msg.role == "assistant" and model_msg.content:
-                            assistant_message = model_msg.content
-                            break
-                    except Exception:
-                        continue
-
-            # Update run
-            await self.run_repo.update_status(run.id, RunStatus.COMPLETED)
-            # Update tokens separately via direct SQL if needed
-            # For now, just mark as completed
-
-            # Publish completion
-            self.event_bus.publish(
-                Event(
-                    type=EventType.RUN_COMPLETED,
-                    timestamp=datetime.utcnow(),
-                    data={"run_id": run.id, "tokens": final_state.get("total_tokens", 0)},
-                )
-            )
-
-            return ExecutionResult(
-                run_id=run.id,
-                status=RunStatus.COMPLETED,
-                assistant_message=assistant_message,
-                error=None,
-                total_tokens=final_state.get("total_tokens", 0),
-            )
-
-        except Exception as e:
-            await self.run_repo.update_status(run.id, RunStatus.FAILED, error=str(e))
-
-            self.event_bus.publish(
-                Event(
-                    type=EventType.RUN_FAILED,
-                    timestamp=datetime.utcnow(),
-                    data={"run_id": run.id, "error": str(e)},
-                )
-            )
-
-            return ExecutionResult(
-                run_id=run.id,
-                status=RunStatus.FAILED,
-                assistant_message=None,
-                error=str(e),
-                total_tokens=0,
-            )

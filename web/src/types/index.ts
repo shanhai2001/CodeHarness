@@ -26,7 +26,7 @@ export interface Message {
 export interface ToolCall {
   id: string;
   name: string;
-  arguments: Record<string, any>;
+  arguments: Record<string, unknown>;
 }
 
 export interface ToolResult {
@@ -40,12 +40,12 @@ export interface Run {
   run_id: string;
   session_id: string;
   workspace_id: string;
-  status: 'queued' | 'running' | 'completed' | 'failed';
+  status: 'CREATED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
   user_message: string;
   assistant_message?: string;
   total_tokens: number;
   error?: string;
-  created_at: string;
+  created_at: string | Date;
 }
 
 export interface CreateRunRequest {
@@ -62,7 +62,7 @@ export interface CreateWorkspaceRequest {
 // SSE Event Types
 export interface SSEEvent {
   type: 'message' | 'tool_call' | 'tool_result' | 'run_complete' | 'error';
-  data: any;
+  data: unknown;
 }
 
 // UI State Types

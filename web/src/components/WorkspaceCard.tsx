@@ -1,4 +1,4 @@
-import { FolderOpen, Shield } from 'lucide-react';
+import { Folder } from 'lucide-react';
 import type { Workspace } from '../types';
 
 interface WorkspaceCardProps {
@@ -8,44 +8,14 @@ interface WorkspaceCardProps {
 }
 
 export default function WorkspaceCard({ workspace, onSelect, isSelected }: WorkspaceCardProps) {
-  const getPermissionBadge = (mode: string) => {
-    const configs = {
-      'read-only': { label: 'Read Only', color: 'bg-gray-100 text-gray-700' },
-      'workspace-write': { label: 'Write', color: 'bg-blue-100 text-blue-700' },
-      'trusted': { label: 'Trusted', color: 'bg-green-100 text-green-700' },
-    };
-    return configs[mode as keyof typeof configs] || configs['read-only'];
-  };
-
-  const permissionBadge = getPermissionBadge(workspace.permission_mode);
-
   return (
     <button
       onClick={onSelect}
-      className={`w-full text-left p-4 rounded-lg border-2 transition-all hover:shadow-md ${
-        isSelected
-          ? 'border-blue-500 bg-blue-50'
-          : 'border-gray-200 hover:border-gray-300'
-      }`}
+      title={workspace.root_path}
+      className={`w-full flex items-center gap-3 text-left px-2 py-2 rounded-lg text-sm hover:bg-[#ececec] ${isSelected ? 'bg-[#ececec]' : ''}`}
     >
-      <div className="flex items-start gap-3">
-        <div className="mt-1">
-          <FolderOpen size={24} className={isSelected ? 'text-blue-600' : 'text-gray-600'} />
-        </div>
-        <div className="flex-1 min-w-0">
-          <h3 className="font-semibold text-gray-900 truncate">{workspace.name}</h3>
-          <p className="text-sm text-gray-500 truncate mt-1">{workspace.root_path}</p>
-          <div className="flex items-center gap-2 mt-2">
-            <span className={`text-xs px-2 py-1 rounded-full ${permissionBadge.color}`}>
-              <Shield size={12} className="inline mr-1" />
-              {permissionBadge.label}
-            </span>
-            <span className="text-xs text-gray-400">
-              {new Date(workspace.created_at).toLocaleDateString()}
-            </span>
-          </div>
-        </div>
-      </div>
+      <Folder size={17} className="shrink-0" />
+      <span className="truncate">{workspace.name}</span>
     </button>
   );
 }

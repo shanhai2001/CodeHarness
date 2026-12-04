@@ -3,20 +3,29 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import AsyncIterator
+import uuid
+import logging
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 import uvicorn
 
+from codeharness.agent.model import ModelMessage, ModelProvider
+from codeharness.agent.openai_provider import OpenAIProvider
 from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
+from codeharness.infrastructure.config import CodeHarnessConfig
 from codeharness.infrastructure.database import Database
-from codeharness.infrastructure.models import PermissionMode, RunStatus, Workspace
+from codeharness.infrastructure.models import PermissionMode, RunStatus, Session, Run, Workspace
 from codeharness.infrastructure.repositories import (
     RunRepository,
     SessionRepository,
     WorkspaceRepository,
 )
+from codeharness.workspace.filesystem import FileSystem
+
+logger = logging.getLogger(__name__)
 
 
 # Request/Response models
@@ -69,6 +78,21 @@ class SessionResponse(BaseModel):
     created_at: datetime
 
 
+class RenameSessionRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+
+
+class ArchiveSessionRequest(BaseModel):
+    archived: bool
+
+
+class MessageResponse(BaseModel):
+    id: str
+    role: str
+    content: str
+    timestamp: datetime
+
+
 class ServiceConfig(BaseModel):
     """Service configuration."""
 
@@ -82,29 +106,46 @@ class ServiceConfig(BaseModel):
 service_config: ServiceConfig | None = None
 database: Database | None = None
 agent_service: AgentServiceV2 | None = None
+model_provider: ModelProvider | None = None
+app_config: CodeHarnessConfig | None = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup/shutdown."""
-    global database, agent_service
+    global database, agent_service, model_provider, app_config
 
-    # Startup
-    if service_config:
-        db_path = Path(service_config.database_path).expanduser()
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+    config = service_config or ServiceConfig()
+    db_path = Path(config.database_path).expanduser()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    database = Database(db_path)
+    await database.initialize()
 
-        database = Database(db_path)
-        await database.initialize()
+    # Try to load configuration for model provider
+    try:
+        app_config = CodeHarnessConfig()
+        # Only initialize provider if API key is configured
+        if app_config.model.api_key:
+            model_provider = OpenAIProvider(
+                api_key=app_config.model.api_key,
+                base_url=app_config.model.base_url,
+                model=app_config.model.model,
+            )
+            logger.info("Model provider initialized successfully")
+        else:
+            logger.warning("No API key configured, conversation endpoint will be unavailable")
+    except Exception as e:
+        logger.warning(f"Failed to initialize model provider: {e}")
+        app_config = None
+        model_provider = None
 
-        # Initialize agent service (will be configured per-workspace)
-        # For now, just create the database connection
-
-    yield
-
-    # Shutdown
-    if database:
+    try:
+        yield
+    finally:
         await database.close()
+        database = None
+        model_provider = None
+        app_config = None
 
 
 app = FastAPI(
@@ -123,6 +164,14 @@ async def create_workspace(request: CreateWorkspaceRequest):
     if not database:
         raise HTTPException(status_code=500, detail="Database not initialized")
 
+    root = Path(request.root_path).expanduser()
+    if not root.is_absolute():
+        raise HTTPException(status_code=400, detail="Workspace path must be absolute")
+    try:
+        root_path = str(FileSystem(root).root_path)
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
     async with database.get_session() as db_session:
         workspace_repo = WorkspaceRepository(db_session)
 
@@ -140,13 +189,17 @@ async def create_workspace(request: CreateWorkspaceRequest):
         workspace = Workspace(
             id=workspace_id,
             name=request.name,
-            root_path=request.root_path,
+            root_path=root_path,
             permission_mode=permission_mode,
             created_at=datetime.now(),
         )
 
-        await workspace_repo.create(workspace)
-        await db_session.commit()
+        try:
+            await workspace_repo.create(workspace)
+            await db_session.commit()
+        except IntegrityError as error:
+            await db_session.rollback()
+            raise HTTPException(status_code=409, detail="Workspace path already exists") from error
 
         return WorkspaceResponse(
             id=workspace.id,
@@ -165,7 +218,7 @@ async def list_workspaces():
 
     async with database.get_session() as db_session:
         workspace_repo = WorkspaceRepository(db_session)
-        workspaces = await workspace_repo.list_all()
+        workspaces = await workspace_repo.list(include_archived=False)
 
         return [
             WorkspaceResponse(
@@ -203,6 +256,58 @@ async def get_workspace(workspace_id: str):
 
 # Session endpoints
 
+@app.get("/api/sessions/archived", response_model=list[SessionResponse])
+async def archived_sessions():
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+    async with database.get_session() as db_session:
+        sessions = await SessionRepository(db_session).list_archived()
+        return [SessionResponse(id=item.id, workspace_id=item.workspace_id, title=item.title, created_at=item.created_at) for item in sessions]
+
+
+@app.patch("/api/workspaces/{workspace_id}/sessions/{session_id}/archive", status_code=204)
+async def set_session_archive(workspace_id: str, session_id: str, request: ArchiveSessionRequest):
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+    async with database.get_session() as db_session:
+        if not await SessionRepository(db_session).set_archived(workspace_id, session_id, request.archived):
+            raise HTTPException(status_code=404, detail="Session not found")
+        await db_session.commit()
+
+@app.get("/api/sessions/recent", response_model=list[SessionResponse])
+async def recent_sessions():
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+    async with database.get_session() as db_session:
+        sessions = await SessionRepository(db_session).list_recent()
+        return [SessionResponse(id=item.id, workspace_id=item.workspace_id, title=item.title, created_at=item.created_at) for item in sessions]
+
+@app.patch("/api/workspaces/{workspace_id}/sessions/{session_id}", response_model=SessionResponse)
+async def rename_session(workspace_id: str, session_id: str, request: RenameSessionRequest):
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+    title = request.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="Title must not be empty")
+    async with database.get_session() as db_session:
+        repo = SessionRepository(db_session)
+        if not await repo.rename(workspace_id, session_id, title):
+            raise HTTPException(status_code=404, detail="Session not found")
+        session = await repo.get(session_id)
+        await db_session.commit()
+        return SessionResponse(id=session.id, workspace_id=session.workspace_id, title=session.title, created_at=session.created_at)
+
+@app.get("/api/sessions/search", response_model=list[SessionResponse])
+async def search_sessions(q: str = Query(..., min_length=1, max_length=200)):
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+    query = q.strip()
+    if not query:
+        return []
+    async with database.get_session() as db_session:
+        sessions = await SessionRepository(db_session).search(query)
+        return [SessionResponse(id=item.id, workspace_id=item.workspace_id, title=item.title, created_at=item.created_at) for item in sessions]
+
 @app.get("/api/workspaces/{workspace_id}/sessions", response_model=list[SessionResponse])
 async def list_sessions(workspace_id: str, limit: int = 10):
     """List sessions in workspace."""
@@ -211,7 +316,7 @@ async def list_sessions(workspace_id: str, limit: int = 10):
 
     async with database.get_session() as db_session:
         session_repo = SessionRepository(db_session)
-        sessions = await session_repo.list_by_workspace(workspace_id, limit=limit)
+        sessions = await session_repo.list(workspace_id, limit=limit)
 
         return [
             SessionResponse(
@@ -226,34 +331,164 @@ async def list_sessions(workspace_id: str, limit: int = 10):
 
 # Run endpoints
 
-@app.post("/api/workspaces/{workspace_id}/runs", response_model=RunResponse)
-async def create_run(workspace_id: str, request: CreateRunRequest, background_tasks: BackgroundTasks):
-    """Create and execute a new run."""
+@app.get("/api/workspaces/{workspace_id}/sessions/{session_id}/messages", response_model=list[MessageResponse])
+async def list_session_messages(workspace_id: str, session_id: str):
     if not database:
         raise HTTPException(status_code=500, detail="Database not initialized")
 
     async with database.get_session() as db_session:
-        # Verify workspace exists
-        workspace_repo = WorkspaceRepository(db_session)
-        workspace = await workspace_repo.get(workspace_id)
+        session = await SessionRepository(db_session).get(session_id)
+        if not session or session.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Session not found")
 
+        runs = await RunRepository(db_session).list_by_session(session_id)
+        messages = []
+        for run in reversed(runs):
+            if run.user_message:
+                messages.append(MessageResponse(id=f"{run.id}-user", role="user", content=run.user_message, timestamp=run.created_at))
+            if run.result:
+                messages.append(MessageResponse(id=f"{run.id}-assistant", role="assistant", content=run.result, timestamp=run.updated_at))
+        return messages
+
+
+@app.post("/api/workspaces/{workspace_id}/runs", response_model=RunResponse)
+async def create_run(workspace_id: str, request: CreateRunRequest, background_tasks: BackgroundTasks):
+    """Create and execute a new run synchronously."""
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+
+    async with database.get_session() as db_session:
+        workspace_repo = WorkspaceRepository(db_session)
+        session_repo = SessionRepository(db_session)
+        run_repo = RunRepository(db_session)
+
+        # Verify workspace exists first (before checking provider)
+        workspace = await workspace_repo.get(workspace_id)
         if not workspace:
             raise HTTPException(status_code=404, detail="Workspace not found")
 
-        # For now, return a placeholder
-        # Full implementation would execute the agent
-        import uuid
-        run_id = str(uuid.uuid4())
-        session_id = request.session_id or str(uuid.uuid4())
+        # Check if model provider is configured (after workspace verification)
+        if not model_provider or not app_config:
+            raise HTTPException(status_code=503, detail="Agent execution is not configured")
 
-        return RunResponse(
-            run_id=run_id,
-            session_id=session_id,
-            workspace_id=workspace_id,
-            status="queued",
+        # Handle session - either use existing or create new
+        session: Session
+        if request.session_id:
+            # Verify session exists and belongs to workspace
+            existing_session = await session_repo.get(request.session_id)
+            if not existing_session:
+                raise HTTPException(status_code=404, detail="Session not found")
+            if existing_session.workspace_id != workspace_id:
+                raise HTTPException(status_code=403, detail="Session does not belong to this workspace")
+            session = existing_session
+        else:
+            # Create new session
+            session_id = str(uuid.uuid4())
+            now = datetime.utcnow()
+            session = Session(
+                id=session_id,
+                workspace_id=workspace_id,
+                agent_id="default",
+                thread_id=str(uuid.uuid4()),
+                title=None,
+                created_at=now,
+                updated_at=now,
+            )
+            await session_repo.create(session)
+            await db_session.flush()
+
+        # Create run record BEFORE calling model (required for no-blind-retry safety)
+        run_id = str(uuid.uuid4())
+        now = datetime.utcnow()
+        run = Run(
+            id=run_id,
+            session_id=session.id,
+            status=RunStatus.RUNNING,
             user_message=request.user_message,
-            created_at=datetime.now(),
+            result=None,
+            error=None,
+            usage_total_tokens=None,
+            created_at=now,
+            updated_at=now,
         )
+        await run_repo.create(run)
+        await db_session.commit()  # Commit before model call
+
+        # Now call the model
+        try:
+            # Build conversation history from previous runs
+            previous_runs = await run_repo.list_by_session(session.id, exclude_run_id=run_id)
+            messages: list[ModelMessage] = []
+
+            # Add history in chronological order (list_by_session returns desc, so reverse)
+            for prev_run in reversed(previous_runs):
+                if prev_run.user_message:
+                    messages.append(ModelMessage(role="user", content=prev_run.user_message))
+                if prev_run.result:
+                    messages.append(ModelMessage(role="assistant", content=prev_run.result))
+
+            # Add current user message
+            messages.append(ModelMessage(role="user", content=request.user_message))
+
+            # Call model
+            response = await model_provider.generate(
+                messages=messages,
+                tools=None,  # No tools in this initial chain
+                temperature=app_config.model.temperature,
+                max_tokens=app_config.model.max_tokens,
+            )
+
+            # Update run with result
+            assistant_message = response.content or ""
+            total_tokens = response.usage.total_tokens if response.usage else 0
+
+            await run_repo.update_result(
+                run_id=run_id,
+                status=RunStatus.COMPLETED,
+                result=assistant_message,
+                total_tokens=total_tokens,
+            )
+
+            # Update session timestamp
+            await session_repo.update_timestamp(session.id)
+            await db_session.commit()
+
+            return RunResponse(
+                run_id=run_id,
+                session_id=session.id,
+                workspace_id=workspace_id,
+                status=RunStatus.COMPLETED.value,
+                user_message=request.user_message,
+                assistant_message=assistant_message,
+                total_tokens=total_tokens,
+                created_at=run.created_at,
+            )
+
+        except Exception as e:
+            # Model call or processing failed
+            # Update run to FAILED status with safe error message
+            error_message = "模型调用失败，请稍后重试"
+            logger.error(f"Model call failed for run {run_id}")
+
+            await run_repo.update_result(
+                run_id=run_id,
+                status=RunStatus.FAILED,
+                error=error_message,
+            )
+            await db_session.commit()
+
+            # Return error response (don't raise exception, return structured error)
+            return RunResponse(
+                run_id=run_id,
+                session_id=session.id,
+                workspace_id=workspace_id,
+                status=RunStatus.FAILED.value,
+                user_message=request.user_message,
+                assistant_message=None,
+                total_tokens=0,
+                error=error_message,
+                created_at=run.created_at,
+            )
 
 
 @app.get("/api/workspaces/{workspace_id}/runs/{run_id}", response_model=RunResponse)
@@ -266,17 +501,24 @@ async def get_run(workspace_id: str, run_id: str):
         run_repo = RunRepository(db_session)
         run = await run_repo.get(run_id)
 
-        if not run or run.workspace_id != workspace_id:
+        if not run:
+            raise HTTPException(status_code=404, detail="Run not found")
+
+        # Verify workspace ownership through Session
+        session_repo = SessionRepository(db_session)
+        session = await session_repo.get(run.session_id)
+
+        if not session or session.workspace_id != workspace_id:
             raise HTTPException(status_code=404, detail="Run not found")
 
         return RunResponse(
             run_id=run.id,
             session_id=run.session_id,
-            workspace_id=run.workspace_id,
+            workspace_id=session.workspace_id,
             status=run.status.value,
             user_message=run.user_message or "",
-            assistant_message=run.assistant_message,
-            total_tokens=run.total_tokens,
+            assistant_message=run.result,
+            total_tokens=run.usage_total_tokens or 0,
             error=run.error,
             created_at=run.created_at,
         )

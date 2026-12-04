@@ -16,17 +16,15 @@ Web界面，用于通过浏览器使用 CodeHarness AI 编程助手。
 
 ### ✅ 已实现
 
-- 三栏布局（工作空间、对话区、侧边栏）
-- 工作空间和会话管理
-- 实时聊天界面
-- 消息历史显示
-- 工具调用展示
+- 工作空间创建、选择和会话历史浏览
+- 会话搜索、浏览器本地置顶
+- Markdown 消息、代码复制和浏览器朗读
 - 响应式设计
 - 错误处理
 
 ### 🚧 待实现（需要后端支持）
 
-- SSE 流式响应
+- Agent 执行和 SSE 流式响应（当前发送请求返回 503）
 - 文件浏览器
 - 任务状态显示
 - 代码编辑器集成
@@ -36,6 +34,7 @@ Web界面，用于通过浏览器使用 CodeHarness AI 编程助手。
 ### 安装依赖
 
 ```bash
+pip install -e '.[api]'
 cd web
 npm install
 # 或
@@ -43,6 +42,14 @@ pnpm install
 ```
 
 ### 启动开发服务器
+
+先在项目根目录启动后端：
+
+```bash
+python -m uvicorn codeharness.api.server:app --host 127.0.0.1 --port 8888
+```
+
+然后在 `web` 目录启动前端：
 
 ```bash
 npm run dev

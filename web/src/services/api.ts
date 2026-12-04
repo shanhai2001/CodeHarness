@@ -5,8 +5,21 @@ import type {
   CreateWorkspaceRequest,
   CreateRunRequest
 } from '../types';
+import type { Message } from '../types';
 
 const API_BASE = '/api';
+
+// Custom error class to distinguish definitive rejections from unknown state
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status?: number,
+    public readonly isStateUnknown: boolean = false
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
 
 // Workspaces
 export async function getWorkspaces(): Promise<Workspace[]> {
@@ -27,7 +40,10 @@ export async function createWorkspace(data: CreateWorkspaceRequest): Promise<Wor
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
-  if (!response.ok) throw new Error('Failed to create workspace');
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === 'string' ? body.detail : '无法创建工作空间');
+  }
   return response.json();
 }
 
@@ -38,15 +54,120 @@ export async function getSessions(workspaceId: string, limit = 10): Promise<Sess
   return response.json();
 }
 
+export async function getRecentSessions(): Promise<Session[]> {
+  const response = await fetch(`${API_BASE}/sessions/recent`);
+  if (!response.ok) throw new Error('无法加载最近会话');
+  return response.json();
+}
+
+export async function getArchivedSessions(): Promise<Session[]> {
+  const response = await fetch(`${API_BASE}/sessions/archived`);
+  if (!response.ok) throw new Error('无法加载已归档会话');
+  return response.json();
+}
+
+export async function setSessionArchive(workspaceId: string, sessionId: string, archived: boolean): Promise<void> {
+  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}/archive`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived }),
+  });
+  if (!response.ok) throw new Error('无法更新会话归档状态');
+}
+
+export async function searchSessions(query: string): Promise<Session[]> {
+  const response = await fetch(`${API_BASE}/sessions/search?${new URLSearchParams({ q: query })}`);
+  if (!response.ok) throw new Error('搜索会话失败');
+  return response.json();
+}
+
+export async function renameSession(workspaceId: string, sessionId: string, title: string): Promise<Session> {
+  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  });
+  if (!response.ok) throw new Error('无法重命名会话');
+  return response.json();
+}
+
+export async function getSessionMessages(workspaceId: string, sessionId: string): Promise<Message[]> {
+  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}/messages`);
+  if (!response.ok) throw new Error('Failed to load conversation');
+  return response.json();
+}
+
 // Runs
 export async function createRun(workspaceId: string, data: CreateRunRequest): Promise<Run> {
-  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/runs`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
-  if (!response.ok) throw new Error('Failed to create run');
-  return response.json();
+  let response: Response;
+
+  try {
+    response = await fetch(`${API_BASE}/workspaces/${workspaceId}/runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  } catch (error) {
+    // Network error (fetch failed) - state unknown (server may have received the request)
+    const originalMessage = error instanceof Error ? error.message : '';
+    throw new ApiError(
+      `网络连接失败，无法确认消息是否已发送。请检查会话记录后再决定是否重新发送。${originalMessage ? ' (' + originalMessage + ')' : ''}`,
+      undefined,
+      true
+    );
+  }
+
+  if (!response.ok) {
+    const status = response.status;
+
+    // Try to parse error body, but don't discard errors if parsing fails
+    let errorDetail: string | undefined;
+    try {
+      const body = await response.json();
+      errorDetail = typeof body?.detail === 'string' ? body.detail : undefined;
+    } catch (parseError) {
+      // Response body parsing failed - continue with status-based logic
+      // Don't throw here, the original HTTP error is more important
+    }
+
+    // 503 requires checking the specific error message
+    if (status === 503) {
+      if (errorDetail === 'Agent execution is not configured') {
+        // This specific 503 means definitive rejection
+        throw new ApiError('对话服务尚未配置，消息未发送。', status, false);
+      } else {
+        // Other 503 errors - state unknown
+        throw new ApiError(
+          '服务暂时不可用，无法确认消息是否已发送。请检查会话记录后再决定是否重新发送。',
+          status,
+          true
+        );
+      }
+    }
+
+    // Other 4xx errors (except 408 Request Timeout) are definitive rejections
+    if (status >= 400 && status < 500 && status !== 408) {
+      throw new ApiError(errorDetail || '请求被拒绝，请检查输入后重试。', status, false);
+    }
+
+    // 408 Timeout, 5xx, or other errors - state unknown
+    throw new ApiError(
+      '服务器响应异常，无法确认消息是否已发送。请检查会话记录后再决定是否重新发送。',
+      status,
+      true
+    );
+  }
+
+  // Parse successful response
+  try {
+    return await response.json();
+  } catch (parseError) {
+    // Success status but invalid JSON - state unknown (request was likely processed)
+    const originalMessage = parseError instanceof Error ? parseError.message : '';
+    throw new ApiError(
+      `服务器响应格式异常，消息可能已发送。请检查会话记录。${originalMessage ? ' (' + originalMessage + ')' : ''}`,
+      response.status,
+      true
+    );
+  }
 }
 
 export async function getRun(workspaceId: string, runId: string): Promise<Run> {

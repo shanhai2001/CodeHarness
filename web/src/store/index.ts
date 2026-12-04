@@ -19,6 +19,8 @@ interface AppState {
   addMessage: (message: Message) => void;
   clearMessages: () => void;
   setMessages: (messages: Message[]) => void;
+  drafts: Record<string, string>;
+  setDraft: (key: string, value: string | ((previous: string) => string)) => void;
 
   // UI state
   isLoading: boolean;
@@ -52,6 +54,13 @@ export const useAppStore = create<AppState>((set) => ({
   })),
   clearMessages: () => set({ messages: [] }),
   setMessages: (messages) => set({ messages }),
+  drafts: {},
+  setDraft: (key, value) => set((state) => ({
+    drafts: {
+      ...state.drafts,
+      [key]: typeof value === 'function' ? value(state.drafts[key] || '') : value,
+    },
+  })),
 
   // UI state
   isLoading: false,
