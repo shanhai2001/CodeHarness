@@ -382,15 +382,21 @@ async def create_run(workspace_id: str, request: CreateRunRequest, background_ta
                 raise HTTPException(status_code=403, detail="Session does not belong to this workspace")
             session = existing_session
         else:
-            # Create new session
+            # Create new session with auto-generated title from first message
             session_id = str(uuid.uuid4())
             now = datetime.utcnow()
+
+            # Generate title from user message (first 50 chars, or up to first newline)
+            title = request.user_message.split('\n')[0][:50].strip()
+            if len(request.user_message.split('\n')[0]) > 50:
+                title += '...'
+
             session = Session(
                 id=session_id,
                 workspace_id=workspace_id,
                 agent_id="default",
                 thread_id=str(uuid.uuid4()),
-                title=None,
+                title=title,
                 created_at=now,
                 updated_at=now,
             )
