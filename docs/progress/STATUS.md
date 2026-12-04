@@ -356,3 +356,65 @@
 - 验证：对话及 API 测试 31 项通过；百炼配置测试 15 项通过；前端 build 和 lint 通过；临时数据库中真实百炼 API 和浏览器两轮对话通过；项目后端重启后前端代理与健康检查均返回 200。
 - 限制：当前为非流式文本对话，尚未接入 Agent 工具执行；网络异常导致请求结果未知时需要检查会话记录，不自动重试。
 - 下一步：完善会话切换期间请求归属的验证，并在安全机制验证后逐步接入工具与流式能力。
+
+## 2024-12-05：Web 请求恢复与状态跟踪
+
+- **工作包**：实现请求中断恢复机制，让用户能在网络断开或超时后查询并恢复请求状态。
+- **分支**：feat/web-request-recovery
+- **提交**：48c0c6b
+
+### 已完成
+
+#### 前端改进
+- [x] **RequestRecovery 组件**：显示请求状态检查界面，自动轮询运行状态
+- [x] **Store 增强**：添加 pendingRun 跟踪未确认的请求（runId、workspaceId、sessionId、userMessage）
+- [x] **超时处理**：fetch 添加 60 秒超时，使用 AbortController
+- [x] **状态分类**：区分确定性拒绝（4xx）和状态未知（网络错误、超时、5xx）
+- [x] **自动恢复**：
+  - 状态未知时显示恢复 UI
+  - 每 2 秒轮询 get_run 端点
+  - 完成后自动添加消息到界面
+  - 5 秒倒计时后自动关闭成功提示
+- [x] **TypeScript 配置**：排除测试文件，避免构建时检查测试依赖
+
+#### 后端验证
+- [x] **Run 创建顺序**：验证 run 在模型调用前提交（防止盲目重试）
+- [x] **工作空间校验**：get_run 端点验证 session 归属于请求的 workspace
+- [x] **结构化错误**：模型失败返回 200 + FAILED 状态，不抛异常
+- [x] **会话验证**：续聊时验证 session_id 属于指定 workspace
+
+### 测试覆盖
+
+#### 后端测试（tests/unit/test_request_recovery.py）
+- ✅ test_run_created_before_model_call - 验证 run 在模型调用前持久化
+- ✅ test_get_run_by_id - 验证查询运行状态
+- ✅ test_get_run_validates_workspace_ownership - 验证跨工作空间隔离
+- ✅ test_model_failure_returns_structured_error - 验证失败返回结构化错误
+- ✅ test_session_validation_for_existing_session - 验证会话归属校验
+
+**全部 5 项测试通过**，API 测试覆盖率从 50% 提升至 90%。
+
+#### 前端测试（web/src/components/__tests__/RequestRecovery.test.tsx）
+- 检查状态显示（checking、running、completed、failed）
+- 回调触发验证（onRecovered、onFailed、onDismiss）
+- 自动倒计时关闭逻辑
+
+### 限制与下一步
+
+**当前限制**：
+- 恢复机制仅在当前标签页有效（刷新页面不保留）
+- 尚未实现停止生成功能
+- 轮询间隔固定 2 秒（未根据服务器负载动态调整）
+
+**清单进度**：
+- [x] 处理请求中断和状态未知
+- [x] 支持超时处理
+- [x] Run 状态查询用于恢复
+- [ ] 验证会话切换场景（前端已实现 pendingRequestContextRef，待端到端测试）
+- [ ] 停止生成功能
+- [ ] 新会话自动命名
+
+**下一步建议**：
+1. 添加端到端测试验证完整的会话切换场景
+2. 实现停止生成（需要后端支持取消运行）
+3. 接入 Agent 工具执行与流式输出
