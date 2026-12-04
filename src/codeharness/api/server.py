@@ -572,6 +572,118 @@ async def cancel_run(workspace_id: str, run_id: str):
         }
 
 
+# Filesystem browsing endpoints
+
+@app.get("/api/filesystem/locations")
+async def get_common_locations():
+    """Get common accessible directories."""
+    import os
+    import platform
+
+    locations = []
+    home = Path.home()
+
+    # Always add home directory if accessible
+    if home.exists() and os.access(home, os.R_OK):
+        locations.append({
+            "name": "Home",
+            "path": str(home),
+        })
+
+    # Common subdirectories
+    common_dirs = ["Desktop", "Documents", "Downloads", "Projects"]
+    for dir_name in common_dirs:
+        dir_path = home / dir_name
+        if dir_path.exists() and dir_path.is_dir() and os.access(dir_path, os.R_OK):
+            locations.append({
+                "name": dir_name,
+                "path": str(dir_path),
+            })
+
+    # Root directory (platform-specific)
+    if platform.system() == "Windows":
+        # Add drive letters on Windows
+        for drive in ["C:\\", "D:\\", "E:\\"]:
+            drive_path = Path(drive)
+            if drive_path.exists() and os.access(drive_path, os.R_OK):
+                locations.append({
+                    "name": drive,
+                    "path": drive,
+                })
+    else:
+        # Unix-like: add root
+        root = Path("/")
+        if os.access(root, os.R_OK):
+            locations.append({
+                "name": "Root",
+                "path": "/",
+            })
+
+    return {"locations": locations}
+
+
+@app.get("/api/filesystem/directories")
+async def get_directories(path: str = Query(..., description="Directory path to browse")):
+    """Get subdirectories of specified path."""
+    import os
+
+    try:
+        # Normalize path
+        if path.startswith("~"):
+            path = str(Path(path).expanduser())
+
+        target_path = Path(path).resolve()
+
+        # Verify path exists and is a directory
+        if not target_path.exists():
+            raise HTTPException(status_code=404, detail="Path does not exist")
+
+        if not target_path.is_dir():
+            raise HTTPException(status_code=400, detail="Path is not a directory")
+
+        # Check read permission
+        if not os.access(target_path, os.R_OK):
+            raise HTTPException(status_code=403, detail="Permission denied")
+
+        # Get parent directory
+        parent = str(target_path.parent) if target_path.parent != target_path else None
+
+        # List subdirectories
+        directories = []
+        try:
+            for entry in sorted(target_path.iterdir()):
+                # Skip hidden files/dirs by default
+                if entry.name.startswith("."):
+                    continue
+
+                # Only include directories
+                if entry.is_dir():
+                    # Check if we have read access
+                    if os.access(entry, os.R_OK):
+                        directories.append({
+                            "name": entry.name,
+                            "path": str(entry),
+                        })
+        except PermissionError:
+            # Can list directory but can't read some entries
+            pass
+
+        return {
+            "path": str(target_path),
+            "parent": parent,
+            "directories": directories,
+        }
+
+    except HTTPException:
+        # Re-raise HTTP exceptions
+        raise
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Permission denied")
+    except Exception as e:
+        logger.error(f"Error browsing directory {path}: {e}")
+        raise HTTPException(status_code=500, detail="Failed to browse directory")
+
+
 # Health endpoint
 
 @app.get("/health")

@@ -1,8 +1,9 @@
-import { Plus, PenSquare, Pin, PinOff, Pencil, Check, Archive, ArchiveRestore } from 'lucide-react';
+import { Plus, PenSquare, Pin, PinOff, Pencil, Check, Archive, ArchiveRestore, FolderOpen } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store';
 import { useWorkspaces, useRecentSessions, useCreateWorkspace, useSearchSessions, useRenameSession, useArchivedSessions, useSetSessionArchive } from '../hooks/useApi';
 import WorkspaceCard from './WorkspaceCard';
+import DirectoryPicker from './DirectoryPicker';
 
 export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean }) {
   const {
@@ -18,6 +19,7 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
   const { data: workspaces = [], isLoading: loadingWorkspaces, isError: workspacesError } = useWorkspaces();
   const createWorkspace = useCreateWorkspace();
   const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [showDirectoryPicker, setShowDirectoryPicker] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
   const [newWorkspacePath, setNewWorkspacePath] = useState('');
   const [createError, setCreateError] = useState('');
@@ -333,14 +335,25 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
                 <label htmlFor="workspace-path" className="block text-sm font-medium text-gray-700 mb-1">
                   根目录
                 </label>
-                <input
-                  type="text"
-                  id="workspace-path"
-                  value={newWorkspacePath}
-                  onChange={(e) => setNewWorkspacePath(e.target.value)}
-                  placeholder="/path/to/project"
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    id="workspace-path"
+                    value={newWorkspacePath}
+                    onChange={(e) => setNewWorkspacePath(e.target.value)}
+                    placeholder="/path/to/project"
+                    className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDirectoryPicker(true)}
+                    className="px-3 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 flex items-center gap-2"
+                    aria-label="浏览目录"
+                  >
+                    <FolderOpen size={18} />
+                    浏览
+                  </button>
+                </div>
               </div>
             </div>
             <p className="mt-3 text-xs text-gray-500">默认使用只读权限。</p>
@@ -365,6 +378,18 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
             </div>
           </form>
         </div>
+      )}
+
+      {/* Directory picker */}
+      {showDirectoryPicker && (
+        <DirectoryPicker
+          initialPath={newWorkspacePath}
+          onSelect={(path) => {
+            setNewWorkspacePath(path);
+            setShowDirectoryPicker(false);
+          }}
+          onCancel={() => setShowDirectoryPicker(false)}
+        />
       )}
     </div>
   );
