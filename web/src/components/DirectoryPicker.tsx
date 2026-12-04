@@ -23,7 +23,7 @@ interface DirectoryPickerProps {
   onCancel: () => void;
 }
 
-const API_BASE = 'http://localhost:8888';
+const API_BASE = '/api';
 
 export default function DirectoryPicker({ initialPath, onSelect, onCancel }: DirectoryPickerProps) {
   const [currentPath, setCurrentPath] = useState<string>('');
