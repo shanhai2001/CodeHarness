@@ -196,6 +196,16 @@ export async function getRun(workspaceId: string, runId: string): Promise<Run> {
   return response.json();
 }
 
+export async function cancelRun(workspaceId: string, runId: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/runs/${runId}/cancel`, {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === 'string' ? body.detail : '无法取消请求');
+  }
+}
+
 // SSE for streaming
 export function subscribeToRun(
   workspaceId: string,

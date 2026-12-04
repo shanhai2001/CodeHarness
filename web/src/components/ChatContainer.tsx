@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown } from 'lucide-react';
+import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown, StopCircle } from 'lucide-react';
 import { useAppStore } from '../store';
-import { useCreateRun, useSessionMessages } from '../hooks/useApi';
+import { useCreateRun, useSessionMessages, useCancelRun } from '../hooks/useApi';
 import { ApiError } from '../services/api';
 import MessageList from './MessageList';
 import RunStatus from './RunStatus';
@@ -51,6 +51,9 @@ export default function ChatContainer() {
   // Track which session/workspace a pending request belongs to
   const pendingRequestContextRef = useRef<{ workspaceId: string; sessionId: string | null } | null>(null);
 
+  // Track current running request for cancellation
+  const currentRunIdRef = useRef<string | null>(null);
+
   const {
     currentWorkspace,
     currentSession,
@@ -72,6 +75,7 @@ export default function ChatContainer() {
   const setInput = (value: string | ((previous: string) => string)) => setDraft(draftKey, value);
 
   const createRun = useCreateRun(currentWorkspace?.id || '');
+  const cancelRun = useCancelRun(currentWorkspace?.id || '');
   const history = useSessionMessages(currentWorkspace?.id || '', currentSession?.id || '');
   const emptyConversation = messages.length === 0 && !currentSession && !isLoading;
 
@@ -226,6 +230,9 @@ export default function ChatContainer() {
         session_id: currentSession?.id,
       });
 
+      // Track current run for cancellation
+      currentRunIdRef.current = run.run_id;
+
       // Store run info for recovery if needed
       setPendingRun({
         runId: run.run_id,
@@ -283,6 +290,7 @@ export default function ChatContainer() {
         setIsLoading(false);
         submittingRef.current = false;
         pendingRequestContextRef.current = null;
+        currentRunIdRef.current = null;
         setPendingRun(null); // Clear pending run on success
       } else if (run.status === 'FAILED') {
         // Run failed on server side
@@ -290,6 +298,7 @@ export default function ChatContainer() {
         setIsLoading(false);
         submittingRef.current = false;
         pendingRequestContextRef.current = null;
+        currentRunIdRef.current = null;
         setPendingRun(null); // Clear on definitive failure
       }
 
@@ -305,6 +314,7 @@ export default function ChatContainer() {
         setIsLoading(false);
         submittingRef.current = false;
         pendingRequestContextRef.current = null;
+        currentRunIdRef.current = null;
         return;
       }
 
@@ -316,6 +326,7 @@ export default function ChatContainer() {
         // Show recovery UI to check request status
         setError(error instanceof Error ? error.message : '发送状态未知，正在尝试恢复…');
         // Keep submittingRef.current = true and isLoading = true
+        // Keep currentRunIdRef for potential cancellation
         // pendingRun is already set, recovery component will use it
         // Input is preserved so user can copy it if needed
       } else {
@@ -324,6 +335,7 @@ export default function ChatContainer() {
         setIsLoading(false);
         submittingRef.current = false;
         pendingRequestContextRef.current = null;
+        currentRunIdRef.current = null;
         setPendingRun(null); // Clear on definitive failure
         // Input is preserved for retry
       }
@@ -395,6 +407,24 @@ export default function ChatContainer() {
     submittingRef.current = false;
   };
 
+  // Handle stop generation
+  const handleStopGeneration = async () => {
+    if (!currentRunIdRef.current || !currentWorkspace) return;
+
+    try {
+      await cancelRun.mutateAsync(currentRunIdRef.current);
+
+      // Reset state
+      setIsLoading(false);
+      submittingRef.current = false;
+      setPendingRun(null);
+      currentRunIdRef.current = null;
+      setError(null);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '取消失败');
+    }
+  };
+
   return (
     <div className="flex flex-col h-full">
       {/* Recovery bar - shows when checking request status */}
@@ -409,10 +439,21 @@ export default function ChatContainer() {
         />
       )}
 
-      {/* Status bar */}
+      {/* Status bar with stop button - show during normal request (not recovery) */}
       {isLoading && !pendingRun && (
         <div className="border-b p-2 bg-gray-50">
-          <RunStatus status="running" />
+          <div className="max-w-[768px] mx-auto flex items-center justify-between">
+            <RunStatus status="running" />
+            <button
+              onClick={handleStopGeneration}
+              disabled={cancelRun.isPending}
+              className="flex items-center gap-2 px-3 py-1.5 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+              aria-label="停止生成"
+            >
+              <StopCircle size={16} />
+              停止生成
+            </button>
+          </div>
         </div>
       )}
 

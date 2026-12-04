@@ -117,6 +117,18 @@ export function useRun(workspaceId: string, runId: string) {
   });
 }
 
+export function useCancelRun(workspaceId: string) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (runId: string) => api.cancelRun(workspaceId, runId),
+    onSuccess: (_, runId) => {
+      queryClient.invalidateQueries({ queryKey: ['runs', workspaceId, runId] });
+      queryClient.invalidateQueries({ queryKey: ['messages', workspaceId] });
+    },
+  });
+}
+
 // Health
 export function useHealth() {
   return useQuery({

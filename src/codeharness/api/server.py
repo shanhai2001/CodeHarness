@@ -524,6 +524,48 @@ async def get_run(workspace_id: str, run_id: str):
         )
 
 
+@app.post("/api/workspaces/{workspace_id}/runs/{run_id}/cancel")
+async def cancel_run(workspace_id: str, run_id: str):
+    """Cancel a running request."""
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+
+    async with database.get_session() as db_session:
+        run_repo = RunRepository(db_session)
+        session_repo = SessionRepository(db_session)
+
+        # Get run
+        run = await run_repo.get(run_id)
+        if not run:
+            raise HTTPException(status_code=404, detail="Run not found")
+
+        # Verify workspace ownership
+        session = await session_repo.get(run.session_id)
+        if not session or session.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Run not found")
+
+        # Check if run is cancellable
+        if run.status not in [RunStatus.RUNNING, RunStatus.CREATED, RunStatus.WAITING_USER]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot cancel run in {run.status.value} status"
+            )
+
+        # Update status to CANCELLED
+        await run_repo.update_result(
+            run_id=run_id,
+            status=RunStatus.CANCELLED,
+            error="Cancelled by user",
+        )
+        await db_session.commit()
+
+        return {
+            "run_id": run_id,
+            "status": "CANCELLED",
+            "message": "Run cancelled successfully"
+        }
+
+
 # Health endpoint
 
 @app.get("/health")
