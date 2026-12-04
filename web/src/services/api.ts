@@ -96,16 +96,36 @@ export async function getSessionMessages(workspaceId: string, sessionId: string)
 }
 
 // Runs
-export async function createRun(workspaceId: string, data: CreateRunRequest): Promise<Run> {
+export async function createRun(workspaceId: string, data: CreateRunRequest, timeoutMs: number = 60000): Promise<Run> {
   let response: Response;
 
   try {
-    response = await fetch(`${API_BASE}/workspaces/${workspaceId}/runs`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
+    // Create abort controller for timeout
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      response = await fetch(`${API_BASE}/workspaces/${workspaceId}/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+    } catch (fetchError) {
+      clearTimeout(timeoutId);
+      throw fetchError;
+    }
   } catch (error) {
+    // Check if it's an abort error (timeout)
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new ApiError(
+        `请求超时（${timeoutMs / 1000}秒），无法确认消息是否已发送。请检查会话记录后再决定是否重新发送。`,
+        undefined,
+        true
+      );
+    }
+
     // Network error (fetch failed) - state unknown (server may have received the request)
     const originalMessage = error instanceof Error ? error.message : '';
     throw new ApiError(

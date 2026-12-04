@@ -1,6 +1,14 @@
 import { create } from 'zustand';
 import type { Workspace, Session, Message } from '../types';
 
+interface PendingRun {
+  runId: string;
+  workspaceId: string;
+  sessionId: string | null;
+  userMessage: string;
+  timestamp: number;
+}
+
 interface AppState {
   // Workspace state
   workspaces: Workspace[];
@@ -28,6 +36,10 @@ interface AppState {
 
   error: string | null;
   setError: (error: string | null) => void;
+
+  // Request tracking for recovery
+  pendingRun: PendingRun | null;
+  setPendingRun: (run: PendingRun | null) => void;
 
   // Sidebar state
   isSidebarOpen: boolean;
@@ -68,6 +80,10 @@ export const useAppStore = create<AppState>((set) => ({
 
   error: null,
   setError: (error) => set({ error }),
+
+  // Request tracking
+  pendingRun: null,
+  setPendingRun: (run) => set({ pendingRun: run }),
 
   // Sidebar state
   isSidebarOpen: true,

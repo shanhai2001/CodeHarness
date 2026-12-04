@@ -5,6 +5,7 @@ import { useCreateRun, useSessionMessages } from '../hooks/useApi';
 import { ApiError } from '../services/api';
 import MessageList from './MessageList';
 import RunStatus from './RunStatus';
+import RequestRecovery from './RequestRecovery';
 import type { Message } from '../types';
 
 interface SpeechResultEvent extends Event {
@@ -62,6 +63,8 @@ export default function ChatContainer() {
     isLoading,
     setIsLoading,
     setError,
+    pendingRun,
+    setPendingRun,
   } = useAppStore();
 
   const draftKey = `${currentWorkspace?.id || ''}:${currentSession?.id || ''}`;
@@ -223,6 +226,15 @@ export default function ChatContainer() {
         session_id: currentSession?.id,
       });
 
+      // Store run info for recovery if needed
+      setPendingRun({
+        runId: run.run_id,
+        workspaceId: currentWorkspace.id,
+        sessionId: run.session_id,
+        userMessage: userMessage.content,
+        timestamp: Date.now(),
+      });
+
       // Check if user switched sessions/workspaces during the request
       // Use getState() to get current store state, not closure state
       const currentState = useAppStore.getState();
@@ -271,12 +283,14 @@ export default function ChatContainer() {
         setIsLoading(false);
         submittingRef.current = false;
         pendingRequestContextRef.current = null;
+        setPendingRun(null); // Clear pending run on success
       } else if (run.status === 'FAILED') {
         // Run failed on server side
         setError(run.error || '处理失败，请重试');
         setIsLoading(false);
         submittingRef.current = false;
         pendingRequestContextRef.current = null;
+        setPendingRun(null); // Clear on definitive failure
       }
 
     } catch (error) {
@@ -299,10 +313,10 @@ export default function ChatContainer() {
 
       if (isStateUnknown) {
         // State unknown - keep lock and loading state to prevent blind retry
-        // User must check session history before deciding whether to retry
-        setError(error instanceof Error ? error.message : '发送状态未知，请检查会话记录');
-        // submittingRef.current remains true - no retry allowed
-        // isLoading remains true - UI stays in "sending" state
+        // Show recovery UI to check request status
+        setError(error instanceof Error ? error.message : '发送状态未知，正在尝试恢复…');
+        // Keep submittingRef.current = true and isLoading = true
+        // pendingRun is already set, recovery component will use it
         // Input is preserved so user can copy it if needed
       } else {
         // Definitive rejection - unlock and allow retry
@@ -310,15 +324,93 @@ export default function ChatContainer() {
         setIsLoading(false);
         submittingRef.current = false;
         pendingRequestContextRef.current = null;
+        setPendingRun(null); // Clear on definitive failure
         // Input is preserved for retry
       }
     }
   };
 
+  // Handle recovery success
+  const handleRecoverySuccess = (assistantMessage: string, sessionId: string) => {
+    // Check if we're still in the same context
+    const stillInSameContext =
+      pendingRun?.workspaceId === currentWorkspace?.id &&
+      pendingRun?.sessionId === (currentSession?.id || null);
+
+    if (!stillInSameContext) {
+      console.log('Context switched during recovery, skipping UI update');
+      setPendingRun(null);
+      setIsLoading(false);
+      submittingRef.current = false;
+      return;
+    }
+
+    // Add user message if not already present
+    if (pendingRun && !messages.some(m => m.content === pendingRun.userMessage)) {
+      addMessage({
+        id: `${pendingRun.runId}-user`,
+        role: 'user',
+        content: pendingRun.userMessage,
+        timestamp: new Date(pendingRun.timestamp).toISOString(),
+      });
+    }
+
+    // Add assistant message
+    addMessage({
+      id: `${pendingRun?.runId}-assistant`,
+      role: 'assistant',
+      content: assistantMessage,
+      timestamp: new Date().toISOString(),
+    });
+
+    // If this was a new session, select it
+    if (!pendingRun?.sessionId && sessionId) {
+      setCurrentSession({
+        id: sessionId,
+        workspace_id: currentWorkspace!.id,
+        created_at: new Date().toISOString(),
+        title: undefined,
+      });
+    }
+
+    setInput('');
+    setError(null);
+    setIsLoading(false);
+    submittingRef.current = false;
+    setPendingRun(null);
+  };
+
+  // Handle recovery failure
+  const handleRecoveryFailure = (errorMsg: string) => {
+    setError(errorMsg);
+    setIsLoading(false);
+    submittingRef.current = false;
+    setPendingRun(null);
+  };
+
+  // Handle recovery dismiss
+  const handleRecoveryDismiss = () => {
+    setPendingRun(null);
+    setIsLoading(false);
+    submittingRef.current = false;
+  };
+
   return (
     <div className="flex flex-col h-full">
+      {/* Recovery bar - shows when checking request status */}
+      {pendingRun && (
+        <RequestRecovery
+          workspaceId={pendingRun.workspaceId}
+          runId={pendingRun.runId}
+          userMessage={pendingRun.userMessage}
+          onRecovered={handleRecoverySuccess}
+          onFailed={handleRecoveryFailure}
+          onDismiss={handleRecoveryDismiss}
+        />
+      )}
+
       {/* Status bar */}
-      {isLoading && (
+      {isLoading && !pendingRun && (
         <div className="border-b p-2 bg-gray-50">
           <RunStatus status="running" />
         </div>
