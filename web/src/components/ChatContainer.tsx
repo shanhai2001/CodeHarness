@@ -1,12 +1,12 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown, StopCircle } from 'lucide-react';
 import { useAppStore } from '../store';
-import { useCreateRun, useSessionMessages, useCancelRun } from '../hooks/useApi';
-import { ApiError } from '../services/api';
+import { useSessionMessages } from '../hooks/useApi';
+import { useAgentConversation } from '../hooks/useAgentConversation';
 import MessageList from './MessageList';
 import RunStatus from './RunStatus';
-import RequestRecovery from './RequestRecovery';
-import type { Message } from '../types';
+import QuestionDialog from './QuestionDialog';
+import type { AgentMode, Message } from '../types';
 
 interface SpeechResultEvent extends Event {
   results: ArrayLike<{ isFinal: boolean; [index: number]: { transcript: string } }>;
@@ -45,37 +45,24 @@ export default function ChatContainer() {
   const userScrolledAwayRef = useRef(false);
   const shouldAutoScrollRef = useRef(true);
 
-  // Synchronous lock to prevent duplicate submissions
-  const submittingRef = useRef(false);
-
-  // Track which session/workspace a pending request belongs to
-  const pendingRequestContextRef = useRef<{ workspaceId: string; sessionId: string | null } | null>(null);
-
-  // Track current running request for cancellation
-  const currentRunIdRef = useRef<string | null>(null);
+  const [mode, setMode] = useState<AgentMode>('read-only');
 
   const {
     currentWorkspace,
     currentSession,
-    setCurrentSession,
     drafts,
     setDraft,
     messages,
-    addMessage,
     setMessages,
     isLoading,
-    setIsLoading,
     setError,
-    pendingRun,
-    setPendingRun,
   } = useAppStore();
 
   const draftKey = `${currentWorkspace?.id || '-'}:${currentSession?.id || ''}`;
   const input = drafts[draftKey] || '';
   const setInput = (value: string | ((previous: string) => string)) => setDraft(draftKey, value);
 
-  const createRun = useCreateRun(currentWorkspace?.id || '-');
-  const cancelRun = useCancelRun(currentWorkspace?.id || '-');
+  const agent = useAgentConversation(currentWorkspace?.id || '-', currentSession?.id || null);
   const history = useSessionMessages(currentWorkspace?.id || '-', currentSession?.id || '');
   const emptyConversation = messages.length === 0 && !currentSession && !isLoading;
 
@@ -125,7 +112,7 @@ export default function ChatContainer() {
     if (shouldAutoScrollRef.current) {
       scrollToBottom(false);
     }
-  }, [messages, scrollToBottom]);
+  }, [messages, agent.streamText, scrollToBottom]);
 
   useEffect(() => {
     const textarea = inputRef.current;
@@ -146,7 +133,6 @@ export default function ChatContainer() {
 
   useEffect(() => {
     // Reset UI state when switching sessions/workspaces
-    // Do NOT reset isLoading/submittingRef/error - switching doesn't prove server task ended
     setIsListening(false);
     setContextMenuOpen(false);
     setShowScrollButton(false);
@@ -197,262 +183,41 @@ export default function ChatContainer() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!input.trim()) return;
-
-    // Prevent duplicate submissions using synchronous ref check
-    // Also check store's isLoading in case of race conditions
-    if (submittingRef.current || isLoading) return;
-
-    const userMessage: Message = {
-      id: Date.now().toString(),
-      role: 'user',
-      content: input.trim(),
-      timestamp: new Date().toISOString(),
-    };
-
-    // Lock immediately before any async operations
-    submittingRef.current = true;
-    setIsLoading(true);
-    setError(null);
-
-    // Track request context to prevent cross-session pollution
-    pendingRequestContextRef.current = {
-      workspaceId: currentWorkspace?.id || '-',
-      sessionId: currentSession?.id || null,
-    };
-
-    try {
-      const run = await createRun.mutateAsync({
-        user_message: userMessage.content,
-        session_id: currentSession?.id,
-      });
-
-      // Track current run for cancellation
-      currentRunIdRef.current = run.run_id;
-
-      // Store run info for recovery if needed
-      setPendingRun({
-        runId: run.run_id,
-        workspaceId: currentWorkspace?.id || '-',
-        sessionId: run.session_id,
-        userMessage: userMessage.content,
-        timestamp: Date.now(),
-      });
-
-      // Check if user switched sessions/workspaces during the request
-      // Use getState() to get current store state, not closure state
-      const currentState = useAppStore.getState();
-      const stillInSameContext =
-        pendingRequestContextRef.current?.workspaceId === (currentState.currentWorkspace?.id || '-') &&
-        pendingRequestContextRef.current?.sessionId === (currentState.currentSession?.id || null);
-
-      if (!stillInSameContext) {
-        // User switched context - don't update UI, result is saved server-side
-        // Query invalidation in useCreateRun will refresh session list
-        console.log('Context switched during request, skipping UI update');
-        setIsLoading(false);
-        submittingRef.current = false;
-        pendingRequestContextRef.current = null;
-        return;
-      }
-
-      // Handle successful response
-      if (run.status === 'COMPLETED') {
-        // Add user message
-        addMessage(userMessage);
-
-        // Add assistant response
-        if (run.assistant_message) {
-          const assistantMessage: Message = {
-            id: `${run.run_id}-assistant`,
-            role: 'assistant',
-            content: run.assistant_message,
-            timestamp: new Date().toISOString(),
-          };
-          addMessage(assistantMessage);
-        }
-
-        // If this was a new session, select it only if we're still in the original context
-        // (already verified above, but check again for new session case)
-        if (!pendingRequestContextRef.current?.sessionId) {
-          setCurrentSession({
-            id: run.session_id,
-            workspace_id: run.workspace_id,
-            created_at: run.created_at.toString(),
-            title: undefined,
-          });
-        }
-
-        setInput(''); // Clear input only on success
-        setIsLoading(false);
-        submittingRef.current = false;
-        pendingRequestContextRef.current = null;
-        currentRunIdRef.current = null;
-        setPendingRun(null); // Clear pending run on success
-      } else if (run.status === 'FAILED') {
-        // Run failed on server side
-        setError(run.error || '处理失败，请重试');
-        setIsLoading(false);
-        submittingRef.current = false;
-        pendingRequestContextRef.current = null;
-        currentRunIdRef.current = null;
-        setPendingRun(null); // Clear on definitive failure
-      }
-
-    } catch (error) {
-      // Check context again - if switched, don't show error
-      const currentState = useAppStore.getState();
-      const stillInSameContext =
-        pendingRequestContextRef.current?.workspaceId === (currentState.currentWorkspace?.id || '-') &&
-        pendingRequestContextRef.current?.sessionId === (currentState.currentSession?.id || null);
-
-      if (!stillInSameContext) {
-        console.log('Context switched during request error, skipping error display');
-        setIsLoading(false);
-        submittingRef.current = false;
-        pendingRequestContextRef.current = null;
-        currentRunIdRef.current = null;
-        return;
-      }
-
-      // Distinguish between definitive rejection and unknown state
-      const isStateUnknown = error instanceof ApiError && error.isStateUnknown;
-
-      if (isStateUnknown) {
-        // State unknown - keep lock and loading state to prevent blind retry
-        // Show recovery UI to check request status
-        setError(error instanceof Error ? error.message : '发送状态未知，正在尝试恢复…');
-        // Keep submittingRef.current = true and isLoading = true
-        // Keep currentRunIdRef for potential cancellation
-        // pendingRun is already set, recovery component will use it
-        // Input is preserved so user can copy it if needed
-      } else {
-        // Definitive rejection - unlock and allow retry
-        setError(error instanceof Error ? error.message : '发送失败，请重试');
-        setIsLoading(false);
-        submittingRef.current = false;
-        pendingRequestContextRef.current = null;
-        currentRunIdRef.current = null;
-        setPendingRun(null); // Clear on definitive failure
-        // Input is preserved for retry
-      }
-    }
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const message = input.trim();
+    if (!message || isLoading) return;
+    const started = await agent.begin(message, currentWorkspace ? mode : 'read-only');
+    if (started) setInput('');
   };
 
-  // Handle recovery success
-  const handleRecoverySuccess = (assistantMessage: string, sessionId: string) => {
-    // Check if we're still in the same context
-    const stillInSameContext =
-      pendingRun?.workspaceId === (currentWorkspace?.id || '-') &&
-      pendingRun?.sessionId === (currentSession?.id || null);
-
-    if (!stillInSameContext) {
-      console.log('Context switched during recovery, skipping UI update');
-      setPendingRun(null);
-      setIsLoading(false);
-      submittingRef.current = false;
-      return;
-    }
-
-    // Add user message if not already present
-    if (pendingRun && !messages.some(m => m.content === pendingRun.userMessage)) {
-      addMessage({
-        id: `${pendingRun.runId}-user`,
-        role: 'user',
-        content: pendingRun.userMessage,
-        timestamp: new Date(pendingRun.timestamp).toISOString(),
-      });
-    }
-
-    // Add assistant message
-    addMessage({
-      id: `${pendingRun?.runId}-assistant`,
-      role: 'assistant',
-      content: assistantMessage,
-      timestamp: new Date().toISOString(),
-    });
-
-    // If this was a new session, select it
-    if (!pendingRun?.sessionId && sessionId) {
-      setCurrentSession({
-        id: sessionId,
-        workspace_id: currentWorkspace?.id || null,
-        created_at: new Date().toISOString(),
-        title: undefined,
-      });
-    }
-
-    setInput('');
-    setError(null);
-    setIsLoading(false);
-    submittingRef.current = false;
-    setPendingRun(null);
-  };
-
-  // Handle recovery failure
-  const handleRecoveryFailure = (errorMsg: string) => {
-    setError(errorMsg);
-    setIsLoading(false);
-    submittingRef.current = false;
-    setPendingRun(null);
-  };
-
-  // Handle recovery dismiss
-  const handleRecoveryDismiss = () => {
-    setPendingRun(null);
-    setIsLoading(false);
-    submittingRef.current = false;
-  };
-
-  // Handle stop generation
-  const handleStopGeneration = async () => {
-    if (!currentRunIdRef.current) return;
-
-    try {
-      await cancelRun.mutateAsync(currentRunIdRef.current);
-
-      // Reset state
-      setIsLoading(false);
-      submittingRef.current = false;
-      setPendingRun(null);
-      currentRunIdRef.current = null;
-      setError(null);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : '取消失败');
-    }
-  };
+  const streamingMessage: Message | null = agent.streamText ? {
+    id: 'agent-stream', role: 'assistant', content: agent.streamText, timestamp: new Date().toISOString(),
+  } : null;
 
   return (
     <div className="flex flex-col h-full">
-      {/* Recovery bar - shows when checking request status */}
-      {pendingRun && (
-        <RequestRecovery
-          workspaceId={pendingRun.workspaceId}
-          runId={pendingRun.runId}
-          userMessage={pendingRun.userMessage}
-          onRecovered={handleRecoverySuccess}
-          onFailed={handleRecoveryFailure}
-          onDismiss={handleRecoveryDismiss}
+      {agent.question && (
+        <QuestionDialog
+          key={agent.question.tool_call_id}
+          question={agent.question.question}
+          kind={agent.question.kind}
+          options={agent.question.options.map((option) => ({ value: option, label: option }))}
+          onSubmit={agent.answer}
+          onCancel={agent.cancel}
+          error={agent.answerError}
+          submitting={agent.answerPending}
         />
       )}
-
-      {/* Status bar with stop button - show during normal request (not recovery) */}
-      {isLoading && !pendingRun && (
+      {isLoading && (
         <div className="border-b p-2 bg-gray-50">
-          <div className="max-w-[768px] mx-auto flex items-center justify-between">
-            <RunStatus status="running" />
-            <button
-              onClick={handleStopGeneration}
-              disabled={cancelRun.isPending}
-              className="flex items-center gap-2 px-3 py-1.5 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
-              aria-label="停止生成"
-            >
-              <StopCircle size={16} />
-              停止生成
-            </button>
+          <div className="max-w-[768px] mx-auto flex items-center justify-between gap-2">
+            {agent.unknown ? <span role="status" className="text-sm text-amber-800">运行状态未知</span> :
+              agent.question ? <span role="status" className="text-sm">等待回答</span> : <RunStatus status="running" />}
+            <div className="flex items-center gap-2">
+              {agent.unknown && <button type="button" onClick={agent.check} className="text-sm underline">检查状态</button>}
+              {agent.tracked && <button type="button" onClick={agent.cancel} className="flex items-center gap-2 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 rounded-lg" aria-label="停止生成"><StopCircle size={16} />停止生成</button>}
+            </div>
           </div>
         </div>
       )}
@@ -472,7 +237,7 @@ export default function ChatContainer() {
           <div className="max-w-[768px] mx-auto pt-8 text-sm text-gray-500">正在加载会话…</div>
         ) : (
           <>
-            <div className="max-w-[768px] mx-auto pt-8"><MessageList messages={messages} /><div ref={messagesEndRef} /></div>
+            <div className="max-w-[768px] mx-auto pt-8"><MessageList messages={streamingMessage ? [...messages, streamingMessage] : messages} /><div ref={messagesEndRef} /></div>
             {showScrollButton && (
               <div className="sticky bottom-4 left-0 right-0 flex justify-center pointer-events-none">
                 <button
@@ -497,6 +262,14 @@ export default function ChatContainer() {
       <div className={`px-4 pb-5 pt-2 shrink-0${emptyConversation ? (currentWorkspace ? ' relative top-[12px]' : ' relative -top-[52px]') : ''}`}>
         <div className="max-w-[768px] mx-auto">
         {!emptyConversation && <p className="text-center text-xs text-[#999] mb-2">CodeHarness 可能会出错。请核查重要信息。</p>}
+        <div className="mb-2 flex items-center gap-2 text-sm text-[#555]">
+          <label htmlFor="agent-mode">权限模式</label>
+          <select id="agent-mode" value={currentWorkspace ? (isLoading && agent.runMode ? agent.runMode : mode) : 'read-only'} disabled={!currentWorkspace || isLoading} onChange={(event) => setMode(event.target.value as AgentMode)} className="rounded-md border border-[#ddd] bg-white px-2 py-1 focus:outline focus:outline-2 focus:outline-[#555] disabled:opacity-60">
+            <option value="read-only">只读</option>
+            <option value="workspace-write">自动（可修改工作区文件）</option>
+          </select>
+          {currentWorkspace && (isLoading && agent.runMode ? agent.runMode : mode) === 'workspace-write' && <span className="text-xs">不执行命令</span>}
+        </div>
         <form onSubmit={handleSubmit} className="flex items-center gap-2 min-h-[52px] rounded-[28px] border border-[#e8e8e8] bg-white px-[7px] shadow-[0_2px_12px_rgba(0,0,0,0.06)]">
           <div ref={contextMenuRef} className="relative shrink-0" onKeyDown={(event) => {
             if (event.key === 'Escape') { setContextMenuOpen(false); event.currentTarget.querySelector('button')?.focus(); }

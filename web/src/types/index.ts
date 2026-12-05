@@ -53,6 +53,27 @@ export interface CreateRunRequest {
   session_id?: string;
 }
 
+export type AgentMode = 'read-only' | 'workspace-write';
+export interface AgentQuestion {
+  tool_call_id: string;
+  question: string;
+  kind: 'text' | 'single_choice' | 'multi_choice';
+  options: string[];
+}
+export interface AgentRun {
+  run_id: string;
+  session_id: string;
+  workspace_id: string | null;
+  status: 'CREATED' | 'RUNNING' | 'WAITING_USER' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  user_message: string;
+  assistant_message: string | null;
+  error: string | null;
+  created_at: string;
+  question: AgentQuestion | null;
+  permission_mode: AgentMode;
+  execution_state: 'known' | 'unknown';
+}
+
 export interface CreateWorkspaceRequest {
   name: string;
   root_path: string;

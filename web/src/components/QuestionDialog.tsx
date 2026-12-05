@@ -12,6 +12,8 @@ interface QuestionDialogProps {
   options?: QuestionOption[];
   onSubmit: (answer: string | string[]) => void;
   onCancel?: () => void;
+  error?: string | null;
+  submitting?: boolean;
 }
 
 export default function QuestionDialog({
@@ -20,6 +22,8 @@ export default function QuestionDialog({
   options = [],
   onSubmit,
   onCancel,
+  error,
+  submitting = false,
 }: QuestionDialogProps) {
   const [selectedSingle, setSelectedSingle] = useState<string>('');
   const [selectedMulti, setSelectedMulti] = useState<string[]>([]);
@@ -53,17 +57,19 @@ export default function QuestionDialog({
   };
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div role="dialog" aria-modal="true" aria-labelledby="agent-question-title" className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
       <div className="bg-white rounded-lg shadow-xl max-w-md w-full mx-4">
         {/* Header */}
         <div className="flex items-start justify-between p-4 border-b">
           <div className="flex items-start gap-2">
             <AlertCircle className="text-blue-600 flex-shrink-0 mt-1" size={20} />
-            <h3 className="text-lg font-semibold text-gray-900">User Input Required</h3>
+            <h3 id="agent-question-title" className="text-lg font-semibold text-gray-900">需要你的回答</h3>
           </div>
           {onCancel && (
             <button
               onClick={onCancel}
+              disabled={submitting}
+              aria-label="取消任务"
               className="text-gray-400 hover:text-gray-600"
             >
               <X size={20} />
@@ -74,6 +80,7 @@ export default function QuestionDialog({
         {/* Content */}
         <form onSubmit={handleSubmit} className="p-4 space-y-4">
           <p className="text-gray-700">{question}</p>
+          {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
 
           {/* Single choice */}
           {kind === 'single_choice' && (
@@ -121,11 +128,12 @@ export default function QuestionDialog({
           {/* Text input */}
           {kind === 'text' && (
             <textarea
+              aria-label="回答"
               value={textInput}
               onChange={(e) => setTextInput(e.target.value)}
               className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               rows={4}
-              placeholder="Enter your answer..."
+              placeholder="输入回答…"
             />
           )}
 
@@ -144,9 +152,10 @@ export default function QuestionDialog({
               <button
                 type="button"
                 onClick={onCancel}
+                disabled={submitting}
                 className="px-4 py-2 border rounded-lg hover:bg-gray-50"
               >
-                Cancel
+                取消任务
               </button>
             )}
             {kind === 'approval' ? (
@@ -171,12 +180,13 @@ export default function QuestionDialog({
                 type="submit"
                 className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400"
                 disabled={
+                  submitting ||
                   (kind === 'single_choice' && !selectedSingle) ||
                   (kind === 'multi_choice' && selectedMulti.length === 0) ||
                   (kind === 'text' && !textInput.trim())
                 }
               >
-                Submit
+                {submitting ? '正在提交…' : '提交回答'}
               </button>
             )}
           </div>

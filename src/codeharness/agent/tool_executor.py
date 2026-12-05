@@ -206,11 +206,7 @@ class ToolExecutor:
             return ToolResult(status="error", error=execution.error or "Tool execution failed")
 
         elif claim_outcome.result == ClaimResult.STATE_UNKNOWN:
-            # Non-terminal state
-            return ToolResult(
-                status="error",
-                error=claim_outcome.error_message or "Tool execution state is unknown",
-            )
+            raise ToolExecutionStateUnknown("工具执行状态未知；请检查运行记录后再操作")
 
         elif claim_outcome.result == ClaimResult.IDENTITY_CONFLICT:
             # Identity conflict

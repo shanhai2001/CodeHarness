@@ -41,6 +41,16 @@ class WriteThenFinish:
             yield ModelResponse(content="Done", tool_calls=None, usage=None, finish_reason="stop")
 
 
+class SlowProvider:
+    def __init__(self):
+        self.started = asyncio.Event()
+
+    async def stream_response(self, messages, tools=None, **kwargs):
+        self.started.set()
+        yield "部分回复"
+        await asyncio.Event().wait()
+
+
 @pytest.mark.asyncio
 async def test_web_question_resume_stream_and_read_only(tmp_path):
     db = Database(tmp_path / "data" / "app.db")
@@ -81,6 +91,32 @@ async def test_web_question_resume_stream_and_read_only(tmp_path):
                 assert event_response.status_code == 200
                 assert 'model.stream.chunk' in event_response.text
                 assert 'Done' in event_response.text
+                assert (await client.get(f"/api/workspaces/-/agent-runs/{run_id}")).status_code == 404
+                active = await client.get(f"/api/workspaces/{wid}/sessions/{done['session_id']}/active-agent-run")
+                assert active.json()["run_id"] is None
+                latest = await client.get(f"/api/workspaces/{wid}/sessions/{done['session_id']}/active-agent-run?include_latest=true")
+                assert latest.json()["run_id"] == run_id
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_stops_in_flight_generation(tmp_path):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    provider = SlowProvider()
+    try:
+        with patch.object(server, "database", db), patch.object(server, "model_provider", provider):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
+                run_id = str(uuid.uuid4())
+                response = await client.post("/api/workspaces/-/agent-runs", json={"run_id": run_id, "user_message": "go"})
+                assert response.status_code == 200
+                await asyncio.wait_for(provider.started.wait(), 2)
+                base = f"/api/workspaces/-/agent-runs/{run_id}"
+                assert (await client.post(base + "/cancel")).status_code == 200
+                assert (await client.get(base)).json()["status"] == "CANCELLED"
+                await asyncio.sleep(.05)
+                assert (await client.get(base)).json()["status"] == "CANCELLED"
     finally:
         await db.close()
 

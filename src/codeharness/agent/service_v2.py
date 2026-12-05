@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+import aiosqlite
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
@@ -17,7 +19,7 @@ from codeharness.agent.langchain_utils import (
 from codeharness.agent.model import ModelMessage, ModelProvider
 from codeharness.agent.session_manager import ContextWindowManager, SessionHistory
 from codeharness.agent.state import AgentState
-from codeharness.agent.tool_executor import ToolExecutor
+from codeharness.agent.tool_executor import ToolExecutor, ToolExecutionStateUnknown
 from codeharness.infrastructure.models import Run, RunStatus, Session
 from codeharness.infrastructure.repositories import RunRepository, SessionRepository
 from codeharness.workspace.tools import ToolRegistry
@@ -100,8 +102,9 @@ class AgentServiceV2:
         if self.checkpoint_path is None:
             yield self.graph
         else:
-            async with AsyncSqliteSaver.from_conn_string(self.checkpoint_path) as saver:
-                yield self.graph_builder.build(checkpointer=saver)
+            async with aiosqlite.connect(self.checkpoint_path) as conn:
+                serde = JsonPlusSerializer(allowed_msgpack_modules=[("codeharness.workspace.tools", "ToolCall")])
+                yield self.graph_builder.build(checkpointer=AsyncSqliteSaver(conn, serde=serde))
 
     async def _save_graph_result(self, run_id: str, final_state: dict) -> ExecutionResult:
         interrupts = final_state.get("__interrupt__", ())
@@ -245,8 +248,14 @@ class AgentServiceV2:
 
         except Exception as e:
             # Update run as failed with error
+            if isinstance(e, ToolExecutionStateUnknown):
+                error_message = str(e)
+            elif isinstance(e, ValueError) and str(e) == "Estimated context exceeds the token budget; no messages were discarded":
+                error_message = str(e)
+            else:
+                error_message = "Agent execution failed; check the configuration and connection."
             await self.run_repo.update_result(
-                run.id, status=RunStatus.FAILED, error=str(e)
+                run.id, status=RunStatus.FAILED, error=error_message
             )
             await self.run_repo.commit()
 
@@ -255,7 +264,7 @@ class AgentServiceV2:
                 Event(
                     type=EventType.RUN_FAILED,
                     timestamp=datetime.utcnow(),
-                    data={"run_id": run.id, "error": str(e)},
+                    data={"run_id": run.id, "error": error_message},
                 )
             )
 
@@ -263,7 +272,7 @@ class AgentServiceV2:
                 run_id=run.id,
                 status=RunStatus.FAILED,
                 assistant_message=None,
-                error=str(e),
+                error=error_message,
                 total_tokens=0,
             )
 

@@ -14,7 +14,7 @@ from sqlalchemy import select, text, update
 
 from codeharness.agent.events import EventBus, EventType
 from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
-from codeharness.agent.tool_executor import ToolExecutor
+from codeharness.agent.tool_executor import ToolExecutor, ToolExecutionStateUnknown
 from codeharness.infrastructure.database import Database
 from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
 from codeharness.infrastructure.repositories import RunRepository, SessionRepository, WorkspaceRepository
@@ -123,11 +123,12 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
             queue.put_nowait(("run.status", {"status": result.status.value}))
         except asyncio.CancelledError:
             raise
-        except Exception:
-            logger.exception("Agent run failed: %s", run_id)
+        except Exception as error:
+            logger.error("Agent run failed: %s", run_id)
             async with db.get_session() as session:
                 # A failed resume after execution started is unknown and must not be retried blindly.
-                await RunRepository(session).update_result(run_id, RunStatus.FAILED, error="执行中断，请检查运行记录后再操作")
+                message = str(error) if isinstance(error, ToolExecutionStateUnknown) else "执行中断，状态未知；请检查运行记录后再操作"
+                await RunRepository(session).update_result(run_id, RunStatus.FAILED, error=message)
                 await session.commit()
             queue.put_nowait(("run.status", {"status": "FAILED"}))
         finally:
@@ -135,7 +136,7 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
             try:
                 await writer
             except Exception:
-                logger.exception("Failed to persist agent events for run %s", run_id)
+                logger.error("Failed to persist agent events for run %s", run_id)
             if tasks.get(run_id) is asyncio.current_task():
                 tasks.pop(run_id, None)
 
@@ -212,19 +213,20 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
                 "status": run.status.value, "user_message": run.user_message, "assistant_message": run.result,
                 "error": run.error, "created_at": run.created_at.isoformat(), "question": question,
                 "permission_mode": mode.value,
-                "execution_state": "unknown" if run.status == RunStatus.RUNNING and run_id not in tasks else "known"}
+                "execution_state": "unknown" if run.status in (RunStatus.CREATED, RunStatus.RUNNING) and run_id not in tasks else "known"}
 
     @router.get("/api/workspaces/{workspace_id}/sessions/{session_id}/active-agent-run")
-    async def active_run(workspace_id: str, session_id: str):
+    async def active_run(workspace_id: str, session_id: str, include_latest: bool = False):
         db = require_database()
         workspace_id = None if workspace_id == "-" else workspace_id
         async with db.get_session() as session:
             conversation = await SessionRepository(session).get(session_id)
             if not conversation or conversation.workspace_id != workspace_id:
                 raise HTTPException(status_code=404, detail="Session not found")
-            run_id = await session.scalar(select(RunTable.id).join(AgentRunTable, AgentRunTable.run_id == RunTable.id)
-                                          .where(RunTable.session_id == session_id, RunTable.status.in_(["CREATED", "RUNNING", "WAITING_USER"]))
-                                          .order_by(RunTable.created_at.desc()).limit(1))
+            stmt = select(RunTable.id).join(AgentRunTable, AgentRunTable.run_id == RunTable.id).where(RunTable.session_id == session_id)
+            if not include_latest:
+                stmt = stmt.where(RunTable.status.in_(["CREATED", "RUNNING", "WAITING_USER"]))
+            run_id = await session.scalar(stmt.order_by(RunTable.created_at.desc()).limit(1))
         return {"run_id": run_id}
 
     @router.post("/api/workspaces/{workspace_id}/agent-runs/{run_id}/answer")

@@ -6,8 +6,47 @@ import type {
   CreateRunRequest
 } from '../types';
 import type { Message } from '../types';
+import type { AgentMode, AgentRun } from '../types';
 
 const API_BASE = '/api';
+
+async function agentRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch {
+    throw new ApiError('网络连接失败，无法确认操作状态。请检查运行状态。', undefined, true);
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new ApiError(typeof body?.detail === 'string' ? body.detail : '请求失败', response.status, response.status >= 500);
+  }
+  return response.json();
+}
+
+export function startAgentRun(workspaceId: string, data: {run_id: string; user_message: string; session_id?: string; permission_mode: AgentMode}) {
+  return agentRequest<{run_id: string; session_id: string; status: string}>(`${API_BASE}/workspaces/${workspaceId}/agent-runs`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+}
+
+export function getAgentRun(workspaceId: string, runId: string) {
+  return agentRequest<AgentRun>(`${API_BASE}/workspaces/${workspaceId}/agent-runs/${runId}`);
+}
+
+export function getActiveAgentRun(workspaceId: string, sessionId: string) {
+  return agentRequest<{run_id: string | null}>(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}/active-agent-run?include_latest=true`);
+}
+
+export function answerAgentQuestion(workspaceId: string, runId: string, answer: string | string[]) {
+  return agentRequest<{status: string}>(`${API_BASE}/workspaces/${workspaceId}/agent-runs/${runId}/answer`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answer }),
+  });
+}
+
+export function cancelAgentRun(workspaceId: string, runId: string) {
+  return agentRequest<{status: string}>(`${API_BASE}/workspaces/${workspaceId}/agent-runs/${runId}/cancel`, { method: 'POST' });
+}
 
 // Custom error class to distinguish definitive rejections from unknown state
 export class ApiError extends Error {

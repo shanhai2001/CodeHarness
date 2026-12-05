@@ -128,6 +128,17 @@ async def test_durable_write_stops_if_result_cannot_be_recorded(tool_registry, t
 
 
 @pytest.mark.asyncio
+async def test_durable_unknown_tool_state_stops_agent(tool_registry):
+    from codeharness.infrastructure.repositories.durable_tool_execution import ClaimOutcome, ClaimResult
+    repository = AsyncMock()
+    repository.try_claim.return_value = ClaimOutcome(result=ClaimResult.STATE_UNKNOWN)
+    executor = ToolExecutor(tool_registry, durable_tool_execution_repo=repository)
+    with pytest.raises(ToolExecutionStateUnknown, match="状态未知"):
+        await executor.execute(ToolCall(id="r", name="read_file", arguments={"path": "test.txt"}), "ws", {"run_id": "run"})
+    repository.record_completion.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_tool_executor_denies_unclassified_registered_tool(tool_registry: ToolRegistry):
     tool = Mock()
     tool.name = "external_tool"

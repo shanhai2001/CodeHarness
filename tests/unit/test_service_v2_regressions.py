@@ -403,11 +403,11 @@ async def test_failed_execution_persists_error(
     call_args = mock_run_repo.update_result.call_args
 
     assert call_args.kwargs["status"] == RunStatus.FAILED
-    assert "Test error" in call_args.kwargs["error"]
+    assert call_args.kwargs["error"] == "Agent execution failed; check the configuration and connection."
 
     # Verify result reflects failure
     assert result.status == RunStatus.FAILED
-    assert result.error == "Test error"
+    assert result.error == "Agent execution failed; check the configuration and connection."
     assert result.assistant_message is None
 
 
