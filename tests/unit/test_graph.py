@@ -66,6 +66,43 @@ async def test_ask_user_interrupt_survives_checkpointer_reopen(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_service_persists_and_resumes_waiting_run(tmp_path):
+    from codeharness.infrastructure.database import Database
+
+    db = Database(tmp_path / "app.sqlite")
+    await db.initialize()
+    provider = AsyncMock()
+    provider.generate.side_effect = [
+        ModelResponse(content=None, tool_calls=[{"id": "q1", "type": "function", "function": {"name": "ask_user", "arguments": '{"question":"Which?","kind":"single_choice","options":["A","B"]}'}}], usage=None, finish_reason="tool_calls"),
+        ModelResponse(content="Finished", tool_calls=None, usage=None, finish_reason="stop"),
+    ]
+    registry = ToolRegistry()
+    registry.register(AskUserTool())
+    checkpoint = str(tmp_path / "checkpoint.sqlite")
+    try:
+        async with db.get_session() as session:
+            await WorkspaceRepository(session).create(Workspace(id="ws", name="test", root_path=str(tmp_path), permission_mode=PermissionMode.READ_ONLY, created_at=datetime.now()))
+            await session.commit()
+            service = AgentServiceV2(provider, registry, ToolExecutor(registry), SessionRepository(session), RunRepository(session), EventBus(), checkpoint)
+            paused = await service.execute(RunRequest(workspace_path=tmp_path, workspace_id="ws", user_message="hello"))
+            assert paused.status == RunStatus.WAITING_USER
+            assert paused.question["question"] == "Which?"
+            await session.commit()
+        async with db.get_session() as session:
+            service = AgentServiceV2(provider, registry, ToolExecutor(registry), SessionRepository(session), RunRepository(session), EventBus(), checkpoint)
+            with pytest.raises(ValueError, match="Invalid user answer"):
+                await service.resume_interrupted(paused.run_id, "C")
+            assert (await RunRepository(session).get(paused.run_id)).status == RunStatus.WAITING_USER
+            done = await service.resume_interrupted(paused.run_id, "A")
+            assert done.status == RunStatus.COMPLETED
+            assert done.assistant_message == "Finished"
+            with pytest.raises(ValueError, match="not waiting"):
+                await service.resume_interrupted(paused.run_id, "A")
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_tool_node_processes_one_call_before_checkpoint():
     executor = AsyncMock()
     executor.execute.return_value = ToolResult(status="success", content="ok")
@@ -80,6 +117,28 @@ async def test_tool_node_processes_one_call_before_checkpoint():
     assert len(result["messages"]) == 1
     executor.execute.assert_awaited_once()
     assert executor.execute.await_args.args[0].id == "one"
+
+
+@pytest.mark.asyncio
+async def test_graph_streams_model_chunks():
+    from langchain_core.messages import HumanMessage
+
+    class Provider:
+        async def stream_response(self, **kwargs):
+            yield "Hello"
+            yield " world"
+            yield ModelResponse(content="Hello world", tool_calls=None, usage=None, finish_reason="stop")
+
+    registry = ToolRegistry()
+    bus = EventBus()
+    chunks = []
+    bus.subscribe(EventType.MODEL_STREAM_CHUNK, lambda event: chunks.append(event.data["text"]))
+    graph = AgentGraphBuilder(Provider(), registry, ToolExecutor(registry), bus, stream_model=True).build()
+    result = await graph.ainvoke({"messages": [HumanMessage(content="hi")], "pending_tool_calls": [],
+                                  "iteration": 0, "max_iterations": 5, "workspace_id": "ws", "session_id": "s",
+                                  "run_id": "r", "total_tokens": 0, "error": None})
+    assert chunks == ["Hello", " world"]
+    assert result["messages"][-1].content == "Hello world"
 
 
 @pytest.mark.asyncio

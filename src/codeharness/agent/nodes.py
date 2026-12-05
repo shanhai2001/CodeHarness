@@ -7,7 +7,7 @@ from codeharness.agent.langchain_utils import (
     langchain_to_model_message,
     model_message_to_langchain,
 )
-from codeharness.agent.model import ModelMessage, ModelProvider
+from codeharness.agent.model import ModelMessage, ModelProvider, ModelResponse
 from codeharness.agent.session_manager import ContextWindowManager
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutor
@@ -21,6 +21,7 @@ async def model_node(
     model_provider: ModelProvider,
     tool_registry: ToolRegistry,
     event_bus: EventBus,
+    stream_model: bool = False,
 ) -> dict:
     """
     Call the LLM model with current state.
@@ -54,10 +55,17 @@ async def model_node(
     openai_tools = [tool_definition_to_openai(td) for td in tool_definitions]
 
     # Call model
-    response = await model_provider.generate(
-        messages=model_messages,
-        tools=openai_tools if openai_tools else None,
-    )
+    if stream_model:
+        response = None
+        async for item in model_provider.stream_response(messages=model_messages, tools=openai_tools or None):
+            if isinstance(item, str):
+                event_bus.publish(Event(type=EventType.MODEL_STREAM_CHUNK, timestamp=datetime.utcnow(), data={"run_id": state["run_id"], "text": item}))
+            elif isinstance(item, ModelResponse):
+                response = item
+        if response is None:
+            raise ValueError("Model stream ended without a complete response")
+    else:
+        response = await model_provider.generate(messages=model_messages, tools=openai_tools or None)
 
     # Create assistant message
     assistant_message = ModelMessage(

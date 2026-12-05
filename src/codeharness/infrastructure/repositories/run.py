@@ -60,6 +60,17 @@ class RunRepository:
         """
         self._session = session
 
+    async def claim_waiting(self, run_id: str) -> bool:
+        """Atomically claim a waiting run and commit before resuming side effects."""
+        stmt = (update(RunTable).where(RunTable.id == run_id, RunTable.status == RunStatus.WAITING_USER.value)
+                .values(status=RunStatus.RUNNING.value, updated_at=datetime.utcnow()))
+        result = await self._session.execute(stmt)
+        await self._session.commit()
+        return result.rowcount == 1
+
+    async def commit(self) -> None:
+        await self._session.commit()
+
     async def create(self, run: Run) -> None:
         """Create a new run."""
         run_table = RunTable(

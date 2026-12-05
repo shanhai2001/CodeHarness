@@ -1,4 +1,5 @@
 """OpenAI model provider implementation."""
+import json
 from typing import AsyncIterator
 
 from openai import AsyncOpenAI
@@ -118,6 +119,60 @@ class OpenAIProvider:
                 delta = chunk.choices[0].delta
                 if delta.content:
                     yield delta.content
+
+    async def stream_response(
+        self, messages: list[ModelMessage], tools: list[dict] | None = None,
+        temperature: float = 0.7, max_tokens: int | None = None,
+    ) -> AsyncIterator[str | ModelResponse]:
+        """Yield text deltas, then the complete response including tool calls.
+
+        An interrupted stream raises; incomplete tool calls are never returned for execution.
+        """
+        params = {"model": self.model, "messages": [self._convert_message(m) for m in messages],
+                  "temperature": temperature, "stream": True}
+        if max_tokens is not None:
+            params["max_tokens"] = max_tokens
+        if tools:
+            params["tools"] = tools
+            params["tool_choice"] = "auto"
+        stream = await self.client.chat.completions.create(**params)
+        text_parts: list[str] = []
+        calls: dict[int, dict] = {}
+        finish_reason = None
+        async for chunk in stream:
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            delta = choice.delta
+            if delta.content:
+                text_parts.append(delta.content)
+                yield delta.content
+            for part in delta.tool_calls or []:
+                call = calls.setdefault(part.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                if part.id:
+                    call["id"] += part.id
+                if part.type:
+                    call["type"] = part.type
+                if part.function:
+                    call["function"]["name"] += part.function.name or ""
+                    call["function"]["arguments"] += part.function.arguments or ""
+            if choice.finish_reason:
+                finish_reason = choice.finish_reason
+        if finish_reason not in {"stop", "tool_calls"}:
+            raise ValueError("Model stream ended without a complete response")
+        if any(not c["id"] or not c["function"]["name"] for c in calls.values()):
+            raise ValueError("Model stream returned an incomplete tool call")
+        if bool(calls) != (finish_reason == "tool_calls"):
+            raise ValueError("Model stream returned inconsistent tool calls")
+        for call in calls.values():
+            try:
+                arguments = json.loads(call["function"]["arguments"])
+            except (ValueError, TypeError) as error:
+                raise ValueError("Model stream returned invalid tool arguments") from error
+            if not isinstance(arguments, dict):
+                raise ValueError("Model stream tool arguments must be an object")
+        yield ModelResponse(content="".join(text_parts) or None, tool_calls=[calls[i] for i in sorted(calls)] or None,
+                            usage=None, finish_reason=finish_reason)
 
     def _convert_message(self, msg: ModelMessage) -> dict:
         """Convert ModelMessage to OpenAI format."""

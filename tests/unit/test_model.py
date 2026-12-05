@@ -172,3 +172,38 @@ def test_model_usage_creation():
     assert usage.prompt_tokens == 100
     assert usage.completion_tokens == 50
     assert usage.total_tokens == 150
+
+
+@pytest.mark.asyncio
+async def test_stream_response_assembles_tool_calls():
+    from types import SimpleNamespace as N
+    from unittest.mock import AsyncMock
+    from codeharness.agent.openai_provider import OpenAIProvider
+    from codeharness.agent.model import ModelResponse
+
+    async def stream():
+        yield N(choices=[N(finish_reason=None, delta=N(content="Hello", tool_calls=[N(index=0, id="call1", type="function", function=N(name="read_file", arguments='{"path":'))]))])
+        yield N(choices=[N(finish_reason="tool_calls", delta=N(content="!", tool_calls=[N(index=0, id=None, type=None, function=N(name=None, arguments='"a"}'))]))])
+
+    provider = OpenAIProvider(api_key="test")
+    provider.client.chat.completions.create = AsyncMock(return_value=stream())
+    events = [event async for event in provider.stream_response([ModelMessage(role="user", content="hi")])]
+    assert events[:2] == ["Hello", "!"]
+    assert isinstance(events[-1], ModelResponse)
+    assert events[-1].content == "Hello!"
+    assert events[-1].tool_calls[0]["function"]["arguments"] == '{"path":"a"}'
+
+
+@pytest.mark.asyncio
+async def test_stream_response_rejects_interrupted_tool_call():
+    from types import SimpleNamespace as N
+    from unittest.mock import AsyncMock
+    from codeharness.agent.openai_provider import OpenAIProvider
+
+    async def stream():
+        yield N(choices=[N(finish_reason=None, delta=N(content=None, tool_calls=[N(index=0, id="call1", type="function", function=N(name="write_file", arguments="{"))]))])
+
+    provider = OpenAIProvider(api_key="test")
+    provider.client.chat.completions.create = AsyncMock(return_value=stream())
+    with pytest.raises(ValueError, match="complete response"):
+        _ = [event async for event in provider.stream_response([ModelMessage(role="user", content="hi")])]

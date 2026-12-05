@@ -57,6 +57,13 @@ class ModelProvider(Protocol):
         """
         ...
 
+    def stream_response(
+        self, messages: list[ModelMessage], tools: list[dict] | None = None,
+        temperature: float = 0.7, max_tokens: int | None = None,
+    ) -> AsyncIterator[str | ModelResponse]:
+        """Yield text deltas followed by one complete model response."""
+        ...
+
     async def generate_stream(
         self,
         messages: list[ModelMessage],

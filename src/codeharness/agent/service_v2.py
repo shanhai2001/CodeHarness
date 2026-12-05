@@ -1,9 +1,12 @@
 """Agent service V2 with LangGraph StateGraph."""
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.types import Command
 
 from codeharness.agent.events import Event, EventBus, EventType
 from codeharness.agent.graph import AgentGraphBuilder
@@ -18,6 +21,7 @@ from codeharness.agent.tool_executor import ToolExecutor
 from codeharness.infrastructure.models import Run, RunStatus, Session
 from codeharness.infrastructure.repositories import RunRepository, SessionRepository
 from codeharness.workspace.tools import ToolRegistry
+from codeharness.workspace.builtin_tools import AskUserTool
 
 
 @dataclass
@@ -39,6 +43,7 @@ class ExecutionResult:
     assistant_message: str | None
     error: str | None
     total_tokens: int
+    question: dict | None = None
 
 
 class AgentServiceV2:
@@ -57,6 +62,7 @@ class AgentServiceV2:
         run_repo: RunRepository,
         event_bus: EventBus,
         checkpoint_path: str | None = None,
+        stream_model: bool = False,
     ) -> None:
         """
         Initialize agent service V2.
@@ -79,13 +85,44 @@ class AgentServiceV2:
         self.checkpoint_path = checkpoint_path
 
         # Build graph
-        graph_builder = AgentGraphBuilder(
+        self.graph_builder = AgentGraphBuilder(
             model_provider=model_provider,
             tool_registry=tool_registry,
             tool_executor=tool_executor,
             event_bus=event_bus,
+            stream_model=stream_model,
         )
-        self.graph: Any = graph_builder.build(checkpoint_path=checkpoint_path)
+        self.graph: Any = self.graph_builder.build()
+
+    @asynccontextmanager
+    async def _open_graph(self):
+        if self.checkpoint_path is None:
+            yield self.graph
+        else:
+            async with AsyncSqliteSaver.from_conn_string(self.checkpoint_path) as saver:
+                yield self.graph_builder.build(checkpointer=saver)
+
+    async def _save_graph_result(self, run_id: str, final_state: dict) -> ExecutionResult:
+        interrupts = final_state.get("__interrupt__", ())
+        if interrupts:
+            question = interrupts[0].value
+            await self.run_repo.update_status(run_id, RunStatus.WAITING_USER)
+            self.event_bus.publish(Event(type=EventType.INTERACTION_REQUESTED, timestamp=datetime.utcnow(), data={"run_id": run_id, **question}))
+            return ExecutionResult(run_id, RunStatus.WAITING_USER, None, None, final_state.get("total_tokens", 0), question)
+
+        assistant_message = None
+        for msg in reversed(final_state.get("messages", [])):
+            try:
+                model_msg = langchain_to_model_message(msg)
+                if model_msg.role == "assistant" and model_msg.content:
+                    assistant_message = model_msg.content
+                    break
+            except Exception:
+                continue
+        total_tokens = final_state.get("total_tokens", 0)
+        await self.run_repo.update_result(run_id, status=RunStatus.COMPLETED, result=assistant_message, total_tokens=total_tokens)
+        self.event_bus.publish(Event(type=EventType.RUN_COMPLETED, timestamp=datetime.utcnow(), data={"run_id": run_id, "tokens": total_tokens}))
+        return ExecutionResult(run_id, RunStatus.COMPLETED, assistant_message, None, total_tokens)
 
     async def execute(
         self, request: RunRequest, max_iterations: int = 50, load_history: bool = False
@@ -195,47 +232,11 @@ class AgentServiceV2:
                 "error": None,
             }
 
-            # Execute graph
-            config = {"configurable": {"thread_id": session.thread_id}}
-            final_state = await self.graph.ainvoke(initial_state, config=config)
-
-            # Extract result (convert LangChain messages back)
-            assistant_message = None
-            if final_state["messages"]:
-                for msg in reversed(final_state["messages"]):
-                    try:
-                        model_msg = langchain_to_model_message(msg)
-                        if model_msg.role == "assistant" and model_msg.content:
-                            assistant_message = model_msg.content
-                            break
-                    except Exception:
-                        continue
-
-            # Update run with complete result in single transaction
-            total_tokens = final_state.get("total_tokens", 0)
-            await self.run_repo.update_result(
-                run.id,
-                status=RunStatus.COMPLETED,
-                result=assistant_message,
-                total_tokens=total_tokens,
-            )
-
-            # Publish completion
-            self.event_bus.publish(
-                Event(
-                    type=EventType.RUN_COMPLETED,
-                    timestamp=datetime.utcnow(),
-                    data={"run_id": run.id, "tokens": total_tokens},
-                )
-            )
-
-            return ExecutionResult(
-                run_id=run.id,
-                status=RunStatus.COMPLETED,
-                assistant_message=assistant_message,
-                error=None,
-                total_tokens=total_tokens,
-            )
+            # Each run has its own checkpoint thread so later turns cannot overwrite it.
+            config = {"configurable": {"thread_id": run.id}}
+            async with self._open_graph() as graph:
+                final_state = await graph.ainvoke(initial_state, config=config)
+            return await self._save_graph_result(run.id, final_state)
 
         except Exception as e:
             # Update run as failed with error
@@ -291,3 +292,30 @@ class AgentServiceV2:
 
         # Execute with history loading
         return await self.execute(request, max_iterations=max_iterations, load_history=True)
+
+    async def resume_interrupted(self, run_id: str, answer: Any) -> ExecutionResult:
+        """Resume one waiting run; concurrent claims are rejected before graph execution.
+
+        A crash after the claim leaves RUNNING (unknown), which must not be retried blindly.
+        """
+        if self.checkpoint_path is None:
+            raise ValueError("A persistent checkpointer is required for interrupted runs")
+        run = await self.run_repo.get(run_id)
+        if not run or run.status != RunStatus.WAITING_USER:
+            raise ValueError("Run is not waiting for an answer")
+        config = {"configurable": {"thread_id": run_id}}
+        async with self._open_graph() as graph:
+            snapshot = await graph.aget_state(config)
+            interruptions = [item for task in snapshot.tasks for item in task.interrupts]
+            if len(interruptions) != 1:
+                raise ValueError("Waiting checkpoint is missing or ambiguous")
+            question = interruptions[0].value
+            result = AskUserTool().execute(question, {"user_answer": answer})
+            if result.status != "success":
+                raise ValueError(result.error)
+            if not await self.run_repo.claim_waiting(run_id):
+                raise ValueError("Run was already resumed or cancelled")
+            final_state = await graph.ainvoke(Command(resume=answer), config=config)
+        result = await self._save_graph_result(run_id, final_state)
+        await self.run_repo.commit()
+        return result
