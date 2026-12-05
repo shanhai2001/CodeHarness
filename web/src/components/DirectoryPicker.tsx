@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { X, ChevronLeft, RefreshCw, Folder, Home, HardDrive } from 'lucide-react';
 
 interface Location {
@@ -32,18 +32,49 @@ export default function DirectoryPicker({ initialPath, onSelect, onCancel }: Dir
   const [locations, setLocations] = useState<Location[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [requestId, setRequestId] = useState(0);
+  const requestId = useRef(0);
 
-  // Load common locations on mount
+  const navigateToPath = useCallback(async (path: string) => {
+    const currentRequestId = ++requestId.current;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch(
+        `${API_BASE}/filesystem/directories?path=${encodeURIComponent(path)}`
+      );
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+        throw new Error(errorData?.detail || 'Failed to load directory');
+      }
+
+      const data: DirectoriesResponse = await response.json();
+
+      // Check if this is still the latest request
+      if (currentRequestId === requestId.current) {
+        setCurrentPath(data.path);
+        setParent(data.parent);
+        setDirectories(data.directories);
+      }
+    } catch (err) {
+      if (currentRequestId === requestId.current) {
+        setError(err instanceof Error ? err.message : 'Failed to load directory');
+      }
+    } finally {
+      if (currentRequestId === requestId.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     const loadLocations = async () => {
       try {
-        const response = await fetch(`${API_BASE}/api/filesystem/locations`);
+        const response = await fetch(`${API_BASE}/filesystem/locations`);
         if (!response.ok) throw new Error('Failed to load locations');
         const data = await response.json();
         setLocations(data.locations);
-
-        // Navigate to initial path or first location
         if (initialPath) {
           await navigateToPath(initialPath);
         } else if (data.locations.length > 0) {
@@ -55,42 +86,7 @@ export default function DirectoryPicker({ initialPath, onSelect, onCancel }: Dir
     };
 
     loadLocations();
-  }, []);
-
-  const navigateToPath = async (path: string) => {
-    const currentRequestId = requestId + 1;
-    setRequestId(currentRequestId);
-    setLoading(true);
-    setError(null);
-
-    try {
-      const response = await fetch(
-        `${API_BASE}/api/filesystem/directories?path=${encodeURIComponent(path)}`
-      );
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => null);
-        throw new Error(errorData?.detail || 'Failed to load directory');
-      }
-
-      const data: DirectoriesResponse = await response.json();
-
-      // Check if this is still the latest request
-      if (currentRequestId === requestId + 1) {
-        setCurrentPath(data.path);
-        setParent(data.parent);
-        setDirectories(data.directories);
-      }
-    } catch (err) {
-      if (currentRequestId === requestId + 1) {
-        setError(err instanceof Error ? err.message : 'Failed to load directory');
-      }
-    } finally {
-      if (currentRequestId === requestId + 1) {
-        setLoading(false);
-      }
-    }
-  };
+  }, [initialPath, navigateToPath]);
 
   const handleGoUp = () => {
     if (parent) {

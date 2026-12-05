@@ -4,6 +4,7 @@
 
 ## Web 前端
 
+- [目录选择器请求路径](directory-picker-api.md) - 避免 API 前缀重复及异步目录请求乱序
 - [Web 请求恢复机制](web-request-recovery.md) - 处理网络中断、超时和状态未知场景的设计与实现
 
 ## 待补充
