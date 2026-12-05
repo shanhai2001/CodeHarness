@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 class CreateWorkspaceRequest(BaseModel):
     """Request to create workspace."""
 
-    name: str = Field(..., min_length=1)
+    name: str = ""
     root_path: str
     permission_mode: str = "workspace-write"
 
@@ -188,7 +188,7 @@ async def create_workspace(request: CreateWorkspaceRequest):
         # Create workspace
         workspace = Workspace(
             id=workspace_id,
-            name=request.name,
+            name=request.name.strip() or Path(root_path).name or root_path,
             root_path=root_path,
             permission_mode=permission_mode,
             created_at=datetime.now(),

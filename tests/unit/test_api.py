@@ -74,6 +74,26 @@ def test_create_workspace(client, tmp_path):
     assert "id" in data
 
 
+@pytest.mark.parametrize("name", [None, "", "   "])
+def test_create_workspace_defaults_name_to_folder(client, tmp_path, name):
+    payload = {"root_path": str(tmp_path) + "/"}
+    if name is not None:
+        payload["name"] = name
+    with patch("codeharness.api.server.database") as mock_db:
+        mock_session = MagicMock()
+        mock_session.commit = AsyncMock()
+        mock_db.get_session.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_db.get_session.return_value.__aexit__ = AsyncMock(return_value=False)
+        repo = MagicMock()
+        repo.create = AsyncMock()
+        with patch("codeharness.api.server.WorkspaceRepository", return_value=repo):
+            response = client.post("/api/workspaces", json=payload)
+
+    assert response.status_code == 200
+    assert response.json()["name"] == tmp_path.resolve().name
+    assert repo.create.await_args.args[0].name == tmp_path.resolve().name
+
+
 def test_create_workspace_invalid_permission(client):
     """Test creating workspace with invalid permission."""
     with patch("codeharness.api.server.database") as mock_db:
