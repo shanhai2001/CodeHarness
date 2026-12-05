@@ -35,7 +35,7 @@ class CreateWorkspaceRequest(BaseModel):
 
     name: str = ""
     root_path: str
-    permission_mode: str = "workspace-write"
+    permission_mode: str = "read-only"
 
 
 class WorkspaceResponse(BaseModel):

@@ -92,6 +92,8 @@ def test_create_workspace_defaults_name_to_folder(client, tmp_path, name):
     assert response.status_code == 200
     assert response.json()["name"] == tmp_path.resolve().name
     assert repo.create.await_args.args[0].name == tmp_path.resolve().name
+    assert response.json()["permission_mode"] == "read-only"
+    assert repo.create.await_args.args[0].permission_mode == PermissionMode.READ_ONLY
 
 
 def test_create_workspace_invalid_permission(client):
