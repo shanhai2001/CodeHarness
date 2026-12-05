@@ -102,7 +102,7 @@ function AppContent() {
           </button>}
           <div className="flex-1 px-2 flex items-center gap-3 min-w-0">
             {currentWorkspace && <Folder size={18} className="shrink-0 text-[#8f8f8f]" />}
-            <h1 className="text-sm font-semibold truncate">{currentSession?.title || currentWorkspace?.name || 'CodeHarness'}</h1>
+            <h1 className="text-sm font-semibold truncate">{currentSession?.title || currentWorkspace?.name}</h1>
           </div>
           <div className="flex items-center gap-2">
             <div ref={menuRef} className="relative" onKeyDown={(event) => {
