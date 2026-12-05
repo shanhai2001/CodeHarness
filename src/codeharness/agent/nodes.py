@@ -117,7 +117,8 @@ async def tool_node(
     """
     tool_messages = []
 
-    for tool_call in state["pending_tool_calls"]:
+    # Allow a checkpoint between tools before an interrupt can occur.
+    for tool_call in state["pending_tool_calls"][:1]:
         # Publish start event
         event_bus.publish(
             Event(
@@ -179,7 +180,7 @@ async def tool_node(
 
     return {
         "messages": tool_messages,
-        "pending_tool_calls": [],
+        "pending_tool_calls": state["pending_tool_calls"][1:],
     }
 
 

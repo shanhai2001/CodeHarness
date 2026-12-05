@@ -21,6 +21,25 @@ from codeharness.infrastructure.repositories import (
 from codeharness.workspace.builtin_tools import create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
 from codeharness.workspace.tools import ToolRegistry
+from codeharness.workspace.tools import ToolCall, ToolResult
+from codeharness.agent.nodes import tool_node
+
+
+@pytest.mark.asyncio
+async def test_tool_node_processes_one_call_before_checkpoint():
+    executor = AsyncMock()
+    executor.execute.return_value = ToolResult(status="success", content="ok")
+    calls = [ToolCall(id="one", name="read_file", arguments={}),
+             ToolCall(id="two", name="read_file", arguments={})]
+    state = {"pending_tool_calls": calls, "run_id": "run", "session_id": "session",
+             "workspace_id": "workspace"}
+
+    result = await tool_node(state, executor, EventBus())
+
+    assert result["pending_tool_calls"] == calls[1:]
+    assert len(result["messages"]) == 1
+    executor.execute.assert_awaited_once()
+    assert executor.execute.await_args.args[0].id == "one"
 
 
 @pytest.mark.asyncio
