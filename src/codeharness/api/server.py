@@ -60,7 +60,7 @@ class RunResponse(BaseModel):
 
     run_id: str
     session_id: str
-    workspace_id: str
+    workspace_id: str | None
     status: str
     user_message: str
     assistant_message: str | None = None
@@ -73,7 +73,7 @@ class SessionResponse(BaseModel):
     """Session response."""
 
     id: str
-    workspace_id: str
+    workspace_id: str | None
     title: str | None = None
     created_at: datetime
 
@@ -267,6 +267,7 @@ async def archived_sessions():
 
 @app.patch("/api/workspaces/{workspace_id}/sessions/{session_id}/archive", status_code=204)
 async def set_session_archive(workspace_id: str, session_id: str, request: ArchiveSessionRequest):
+    workspace_id = None if workspace_id == "-" else workspace_id
     if not database:
         raise HTTPException(status_code=500, detail="Database not initialized")
     async with database.get_session() as db_session:
@@ -284,6 +285,7 @@ async def recent_sessions():
 
 @app.patch("/api/workspaces/{workspace_id}/sessions/{session_id}", response_model=SessionResponse)
 async def rename_session(workspace_id: str, session_id: str, request: RenameSessionRequest):
+    workspace_id = None if workspace_id == "-" else workspace_id
     if not database:
         raise HTTPException(status_code=500, detail="Database not initialized")
     title = request.title.strip()
@@ -333,6 +335,7 @@ async def list_sessions(workspace_id: str, limit: int = 10):
 
 @app.get("/api/workspaces/{workspace_id}/sessions/{session_id}/messages", response_model=list[MessageResponse])
 async def list_session_messages(workspace_id: str, session_id: str):
+    workspace_id = None if workspace_id == "-" else workspace_id
     if not database:
         raise HTTPException(status_code=500, detail="Database not initialized")
 
@@ -353,6 +356,7 @@ async def list_session_messages(workspace_id: str, session_id: str):
 
 @app.post("/api/workspaces/{workspace_id}/runs", response_model=RunResponse)
 async def create_run(workspace_id: str, request: CreateRunRequest, background_tasks: BackgroundTasks):
+    workspace_id = None if workspace_id == "-" else workspace_id
     """Create and execute a new run synchronously."""
     if not database:
         raise HTTPException(status_code=500, detail="Database not initialized")
@@ -363,9 +367,10 @@ async def create_run(workspace_id: str, request: CreateRunRequest, background_ta
         run_repo = RunRepository(db_session)
 
         # Verify workspace exists first (before checking provider)
-        workspace = await workspace_repo.get(workspace_id)
-        if not workspace:
-            raise HTTPException(status_code=404, detail="Workspace not found")
+        if workspace_id is not None:
+            workspace = await workspace_repo.get(workspace_id)
+            if not workspace:
+                raise HTTPException(status_code=404, detail="Workspace not found")
 
         # Check if model provider is configured (after workspace verification)
         if not model_provider or not app_config:
@@ -499,6 +504,7 @@ async def create_run(workspace_id: str, request: CreateRunRequest, background_ta
 
 @app.get("/api/workspaces/{workspace_id}/runs/{run_id}", response_model=RunResponse)
 async def get_run(workspace_id: str, run_id: str):
+    workspace_id = None if workspace_id == "-" else workspace_id
     """Get run status."""
     if not database:
         raise HTTPException(status_code=500, detail="Database not initialized")
@@ -532,6 +538,7 @@ async def get_run(workspace_id: str, run_id: str):
 
 @app.post("/api/workspaces/{workspace_id}/runs/{run_id}/cancel")
 async def cancel_run(workspace_id: str, run_id: str):
+    workspace_id = None if workspace_id == "-" else workspace_id
     """Cancel a running request."""
     if not database:
         raise HTTPException(status_code=500, detail="Database not initialized")

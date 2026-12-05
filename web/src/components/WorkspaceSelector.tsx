@@ -81,7 +81,7 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
     try {
       await archiveSession.mutateAsync({ workspaceId, sessionId, archived });
       const state = useAppStore.getState();
-      if (archived && state.currentWorkspace?.id === workspaceId && state.currentSession?.id === sessionId) {
+      if (archived && (state.currentWorkspace?.id || '-') === workspaceId && state.currentSession?.id === sessionId) {
         state.setCurrentSession(null);
         state.clearMessages();
       }
@@ -97,9 +97,9 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
         const title = renameTitle.trim();
         if (!title || renameSession.isPending) { setRenameError('请输入会话名称。'); return; }
         try {
-          const updated = await renameSession.mutateAsync({ workspaceId: session.workspace_id, sessionId: session.id, title });
+          const updated = await renameSession.mutateAsync({ workspaceId: session.workspace_id || '-', sessionId: session.id, title });
           const state = useAppStore.getState();
-          if (state.currentWorkspace?.id === updated.workspace_id && state.currentSession?.id === updated.id) state.setCurrentSession(updated);
+          if ((state.currentWorkspace?.id || null) === updated.workspace_id && state.currentSession?.id === updated.id) state.setCurrentSession(updated);
           setRenamingId(null);
           setRenameError('');
         } catch { setRenameError('重命名失败，请重试。'); }
@@ -114,7 +114,7 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
           {session.title || '未命名会话'}
         </button>
         <button onClick={() => { setRenamingId(session.id); setRenameTitle(session.title || ''); setRenameError(''); }} aria-label="重命名会话" title="重命名" className="p-1.5 rounded-md text-gray-500 hover:bg-gray-300 focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"><Pencil size={15} /></button>
-        <button onClick={() => void updateArchive(session.workspace_id, session.id, true)} disabled={archiveSession.isPending} aria-label="归档会话" title="归档" className="p-1.5 rounded-md text-gray-500 hover:bg-gray-300 focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"><Archive size={15} /></button>
+        <button onClick={() => void updateArchive(session.workspace_id || '-', session.id, true)} disabled={archiveSession.isPending} aria-label="归档会话" title="归档" className="p-1.5 rounded-md text-gray-500 hover:bg-gray-300 focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"><Archive size={15} /></button>
         <button onClick={() => togglePinned(session.id)} aria-label={isPinned ? '取消置顶会话' : '置顶会话'} title={isPinned ? '取消置顶' : '置顶'} className="mr-1 p-1.5 rounded-md text-gray-500 hover:bg-gray-300 focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
           {isPinned ? <PinOff size={15} /> : <Pin size={15} />}
         </button>
@@ -137,14 +137,15 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
   const handleSessionChange = (sessionId: string) => {
     const session = sessions.find((s) => s.id === sessionId);
     const workspace = workspaces.find((item) => item.id === session?.workspace_id);
-    if (!session || !workspace) return;
-    setCurrentWorkspace(workspace);
+    if (!session || (session.workspace_id && !workspace)) return;
+    setCurrentWorkspace(workspace || null);
     setCurrentSession(session);
     clearMessages();
     if (isSidebarOpen && window.matchMedia('(max-width: 639px)').matches) toggleSidebar();
   };
 
   const handleNewSession = () => {
+    setCurrentWorkspace(null);
     setCurrentSession(null);
     clearMessages();
   };
@@ -188,8 +189,8 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
             {query !== debouncedSearch || searchResults.isLoading ? <p className="text-sm text-gray-500">正在搜索…</p> : searchResults.isError ? <p role="alert" className="text-sm text-red-700">搜索失败，请重试。</p> : searchResults.data?.length ? searchResults.data.map((session) => (
               <button key={session.id} onClick={() => {
                 const workspace = workspaces.find((item) => item.id === session.workspace_id);
-                if (!workspace) return;
-                setCurrentWorkspace(workspace);
+                if (session.workspace_id && !workspace) return;
+                setCurrentWorkspace(workspace || null);
                 setCurrentSession(session);
                 clearMessages();
                 if (isSidebarOpen && window.matchMedia('(max-width: 639px)').matches) toggleSidebar();
@@ -295,7 +296,7 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
         {showArchived && <div className="mt-2 space-y-1">
           {archivedSessions.isLoading ? <p className="px-2 text-sm text-gray-500">正在加载…</p> : archivedSessions.isError ? <p role="alert" className="px-2 text-sm text-red-700">无法加载已归档会话。</p> : archivedSessions.data?.length ? archivedSessions.data.map((session) => <div key={session.id} className="flex items-center gap-2 px-2 py-2 text-sm">
             <span className="min-w-0 flex-1 truncate">{session.title || '未命名会话'}</span>
-            <button type="button" disabled={archiveSession.isPending} onClick={() => void updateArchive(session.workspace_id, session.id, false)} aria-label="恢复会话" title="恢复会话" className="p-1.5 rounded-md hover:bg-gray-200"><ArchiveRestore size={15} /></button>
+            <button type="button" disabled={archiveSession.isPending} onClick={() => void updateArchive(session.workspace_id || '-', session.id, false)} aria-label="恢复会话" title="恢复会话" className="p-1.5 rounded-md hover:bg-gray-200"><ArchiveRestore size={15} /></button>
           </div>) : <p className="px-2 text-sm text-gray-500">暂无已归档会话</p>}
         </div>}
       </div>

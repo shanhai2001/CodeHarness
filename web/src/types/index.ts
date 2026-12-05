@@ -9,7 +9,7 @@ export interface Workspace {
 
 export interface Session {
   id: string;
-  workspace_id: string;
+  workspace_id: string | null;
   title?: string;
   created_at: string;
 }
@@ -39,7 +39,7 @@ export interface ToolResult {
 export interface Run {
   run_id: string;
   session_id: string;
-  workspace_id: string;
+  workspace_id: string | null;
   status: 'CREATED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
   user_message: string;
   assistant_message?: string;

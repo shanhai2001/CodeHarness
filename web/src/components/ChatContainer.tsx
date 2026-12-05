@@ -70,13 +70,13 @@ export default function ChatContainer() {
     setPendingRun,
   } = useAppStore();
 
-  const draftKey = `${currentWorkspace?.id || ''}:${currentSession?.id || ''}`;
+  const draftKey = `${currentWorkspace?.id || '-'}:${currentSession?.id || ''}`;
   const input = drafts[draftKey] || '';
   const setInput = (value: string | ((previous: string) => string)) => setDraft(draftKey, value);
 
-  const createRun = useCreateRun(currentWorkspace?.id || '');
-  const cancelRun = useCancelRun(currentWorkspace?.id || '');
-  const history = useSessionMessages(currentWorkspace?.id || '', currentSession?.id || '');
+  const createRun = useCreateRun(currentWorkspace?.id || '-');
+  const cancelRun = useCancelRun(currentWorkspace?.id || '-');
+  const history = useSessionMessages(currentWorkspace?.id || '-', currentSession?.id || '');
   const emptyConversation = messages.length === 0 && !currentSession && !isLoading;
 
   useEffect(() => {
@@ -200,7 +200,7 @@ export default function ChatContainer() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!input.trim() || !currentWorkspace) return;
+    if (!input.trim()) return;
 
     // Prevent duplicate submissions using synchronous ref check
     // Also check store's isLoading in case of race conditions
@@ -220,7 +220,7 @@ export default function ChatContainer() {
 
     // Track request context to prevent cross-session pollution
     pendingRequestContextRef.current = {
-      workspaceId: currentWorkspace.id,
+      workspaceId: currentWorkspace?.id || '-',
       sessionId: currentSession?.id || null,
     };
 
@@ -236,7 +236,7 @@ export default function ChatContainer() {
       // Store run info for recovery if needed
       setPendingRun({
         runId: run.run_id,
-        workspaceId: currentWorkspace.id,
+        workspaceId: currentWorkspace?.id || '-',
         sessionId: run.session_id,
         userMessage: userMessage.content,
         timestamp: Date.now(),
@@ -246,7 +246,7 @@ export default function ChatContainer() {
       // Use getState() to get current store state, not closure state
       const currentState = useAppStore.getState();
       const stillInSameContext =
-        pendingRequestContextRef.current?.workspaceId === currentState.currentWorkspace?.id &&
+        pendingRequestContextRef.current?.workspaceId === (currentState.currentWorkspace?.id || '-') &&
         pendingRequestContextRef.current?.sessionId === (currentState.currentSession?.id || null);
 
       if (!stillInSameContext) {
@@ -306,7 +306,7 @@ export default function ChatContainer() {
       // Check context again - if switched, don't show error
       const currentState = useAppStore.getState();
       const stillInSameContext =
-        pendingRequestContextRef.current?.workspaceId === currentState.currentWorkspace?.id &&
+        pendingRequestContextRef.current?.workspaceId === (currentState.currentWorkspace?.id || '-') &&
         pendingRequestContextRef.current?.sessionId === (currentState.currentSession?.id || null);
 
       if (!stillInSameContext) {
@@ -346,7 +346,7 @@ export default function ChatContainer() {
   const handleRecoverySuccess = (assistantMessage: string, sessionId: string) => {
     // Check if we're still in the same context
     const stillInSameContext =
-      pendingRun?.workspaceId === currentWorkspace?.id &&
+      pendingRun?.workspaceId === (currentWorkspace?.id || '-') &&
       pendingRun?.sessionId === (currentSession?.id || null);
 
     if (!stillInSameContext) {
@@ -379,7 +379,7 @@ export default function ChatContainer() {
     if (!pendingRun?.sessionId && sessionId) {
       setCurrentSession({
         id: sessionId,
-        workspace_id: currentWorkspace!.id,
+        workspace_id: currentWorkspace?.id || null,
         created_at: new Date().toISOString(),
         title: undefined,
       });
@@ -409,7 +409,7 @@ export default function ChatContainer() {
 
   // Handle stop generation
   const handleStopGeneration = async () => {
-    if (!currentRunIdRef.current || !currentWorkspace) return;
+    if (!currentRunIdRef.current) return;
 
     try {
       await cancelRun.mutateAsync(currentRunIdRef.current);
@@ -462,12 +462,7 @@ export default function ChatContainer() {
 
       {/* Messages area */}
       <div ref={messagesContainerRef} className={`${emptyConversation ? (currentWorkspace ? 'relative -top-[16px]' : 'relative -top-[52px]') : 'flex-1 overflow-y-auto'} px-4 relative`}>
-        {!currentWorkspace ? (
-          <div className="text-center">
-            <h2 className="text-2xl font-medium mb-3">今天想聊点什么？</h2>
-            <p className="text-sm text-gray-500">选择一个工作空间以开始对话。</p>
-          </div>
-        ) : emptyConversation ? (
+        {emptyConversation ? (
           <div className="text-center">
             <h2 className="text-2xl font-medium leading-7 mt-2">今天想聊点什么？</h2>
           </div>
@@ -514,7 +509,7 @@ export default function ChatContainer() {
               items[next].focus();
             }
           }}>
-            <button type="button" aria-label="添加上下文" aria-expanded={contextMenuOpen} disabled={isLoading || !currentWorkspace} onClick={() => setContextMenuOpen((open) => !open)} className="p-2 rounded-full hover:bg-[#f1f1f1] disabled:opacity-40"><Plus size={20} /></button>
+            <button type="button" aria-label="添加上下文" aria-expanded={contextMenuOpen} disabled={isLoading} onClick={() => setContextMenuOpen((open) => !open)} className="p-2 rounded-full hover:bg-[#f1f1f1] disabled:opacity-40"><Plus size={20} /></button>
             {contextMenuOpen && <div role="menu" className="absolute bottom-full left-0 mb-2 w-56 rounded-xl border border-[#e8e8e8] bg-white p-1.5 shadow-lg z-10">
               <button type="button" role="menuitem" onClick={async () => {
                 try {
@@ -524,7 +519,7 @@ export default function ChatContainer() {
                 } catch { setError('无法读取剪贴板，请检查浏览器权限。'); }
                 setContextMenuOpen(false);
               }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[#f1f1f1]"><Clipboard size={16} />粘贴剪贴板文本</button>
-              <button type="button" role="menuitem" onClick={() => {
+              <button type="button" role="menuitem" disabled={!currentWorkspace} onClick={() => {
                 if (currentWorkspace) setInput((previous) => previous + currentWorkspace.root_path);
                 setContextMenuOpen(false);
                 inputRef.current?.focus();
@@ -542,21 +537,17 @@ export default function ChatContainer() {
               }
             }}
             rows={1}
-            placeholder={
-              currentWorkspace
-                ? '询问 CodeHarness'
-                : '请先选择工作空间'
-            }
-            disabled={isLoading || !currentWorkspace}
+            placeholder="询问 CodeHarness"
+            disabled={isLoading}
             aria-label="Message"
             className="flex-1 min-w-0 px-2 py-3 bg-transparent outline-none text-[15px] leading-6 placeholder:text-[#999] disabled:cursor-not-allowed resize-none max-h-48"
           />
-          {SpeechRecognition && <button type="button" onClick={toggleDictation} disabled={isLoading || !currentWorkspace} aria-label={isListening ? '停止语音输入' : '语音输入'} title={isListening ? '停止语音输入' : '语音输入（使用浏览器语音识别）'} className="p-2 rounded-full hover:bg-[#f1f1f1] disabled:opacity-40">
+          {SpeechRecognition && <button type="button" onClick={toggleDictation} disabled={isLoading} aria-label={isListening ? '停止语音输入' : '语音输入'} title={isListening ? '停止语音输入' : '语音输入（使用浏览器语音识别）'} className="p-2 rounded-full hover:bg-[#f1f1f1] disabled:opacity-40">
             {isListening ? <Square size={20} /> : <Mic size={20} />}
           </button>}
           <button
             type="submit"
-            disabled={isLoading || !currentWorkspace || !input.trim()}
+            disabled={isLoading || !input.trim()}
             aria-label="Send message"
             className="w-9 h-9 shrink-0 rounded-full bg-[#171717] text-white flex items-center justify-center disabled:bg-[#d7d7d7] disabled:cursor-not-allowed"
           >

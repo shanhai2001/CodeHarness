@@ -86,7 +86,7 @@ class SessionRepository:
         """List recent sessions across active workspaces."""
         stmt = (
             select(SessionTable)
-            .join(WorkspaceTable, SessionTable.workspace_id == WorkspaceTable.id)
+            .outerjoin(WorkspaceTable, SessionTable.workspace_id == WorkspaceTable.id)
             .where(SessionTable.archived_at.is_(None), WorkspaceTable.archived_at.is_(None))
             .order_by(SessionTable.updated_at.desc())
             .limit(limit)
@@ -100,7 +100,7 @@ class SessionRepository:
     async def list_archived(self, limit: int = 100) -> list[Session]:
         """List archived sessions in active workspaces."""
         stmt = (
-            select(SessionTable).join(WorkspaceTable, SessionTable.workspace_id == WorkspaceTable.id)
+            select(SessionTable).outerjoin(WorkspaceTable, SessionTable.workspace_id == WorkspaceTable.id)
             .where(SessionTable.archived_at.is_not(None), WorkspaceTable.archived_at.is_(None))
             .order_by(SessionTable.archived_at.desc()).limit(limit)
         )
@@ -120,7 +120,7 @@ class SessionRepository:
         )
         stmt = (
             select(SessionTable)
-            .join(WorkspaceTable, SessionTable.workspace_id == WorkspaceTable.id)
+            .outerjoin(WorkspaceTable, SessionTable.workspace_id == WorkspaceTable.id)
             .where(SessionTable.archived_at.is_(None), WorkspaceTable.archived_at.is_(None))
             .where(or_(SessionTable.title.icontains(query, autoescape=True), matching_run))
             .order_by(SessionTable.updated_at.desc())

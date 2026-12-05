@@ -1,5 +1,6 @@
 """Tests for web conversation endpoint."""
 import tempfile
+import sqlite3
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,31 @@ from codeharness.infrastructure.config import CodeHarnessConfig, ModelConfig
 from codeharness.infrastructure.database import Database
 from codeharness.infrastructure.models import PermissionMode, Workspace
 from codeharness.infrastructure.repositories import WorkspaceRepository
+
+
+@pytest.mark.asyncio
+async def test_existing_database_migration_preserves_sessions_and_runs(tmp_path):
+    path = tmp_path / "legacy.db"
+    db = Database(path)
+    await db.initialize()
+    await db.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE name='sessions'").fetchone()[0]
+        conn.execute("DROP TABLE sessions")
+        conn.execute(sql.replace("workspace_id VARCHAR,", "workspace_id VARCHAR NOT NULL,"))
+        assert next(c for c in conn.execute("PRAGMA table_info(sessions)") if c[1] == "workspace_id")[3] == 1
+        conn.execute("INSERT INTO workspaces (id, name, root_path, permission_mode, created_at) VALUES ('w', 'old', '/old', 'read-only', '2026-01-01')")
+        conn.execute("INSERT INTO sessions (id, workspace_id, agent_id, thread_id, created_at, updated_at) VALUES ('s', 'w', 'a', 't', '2026-01-01', '2026-01-01')")
+        conn.execute("INSERT INTO runs (id, session_id, status, created_at, updated_at) VALUES ('r', 's', 'COMPLETED', '2026-01-01', '2026-01-01')")
+    db = Database(path)
+    await db.initialize()
+    await db.close()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT workspace_id FROM sessions WHERE id='s'").fetchone() == ('w',)
+        assert conn.execute("SELECT session_id FROM runs WHERE id='r'").fetchone() == ('s',)
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        conn.execute("INSERT INTO sessions (id, workspace_id, agent_id, thread_id, created_at, updated_at) VALUES ('new', NULL, 'a', 't2', '2026-01-01', '2026-01-01')")
 
 
 class FakeModelProvider:
@@ -138,6 +164,28 @@ async def setup_app_globals(test_db, fake_provider, fake_config):
     server_module.database = original_db
     server_module.model_provider = original_provider
     server_module.app_config = original_config
+
+
+@pytest.mark.asyncio
+async def test_standalone_chat_history_and_workspace_isolation(test_workspace, fake_provider):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        first = await client.post("/api/workspaces/-/runs", json={"user_message": "hello"})
+        assert first.status_code == 200
+        data = first.json()
+        assert data["workspace_id"] is None
+        session_id = data["session_id"]
+        second = await client.post("/api/workspaces/-/runs", json={"user_message": "again", "session_id": session_id})
+        assert second.status_code == 200
+        assert len(fake_provider.last_messages) == 3
+        history = await client.get(f"/api/workspaces/-/sessions/{session_id}/messages")
+        assert [item["content"] for item in history.json()] == ["hello", "Test response", "again", "Test response"]
+        assert any(item["id"] == session_id for item in (await client.get("/api/sessions/recent")).json())
+        assert any(item["id"] == session_id for item in (await client.get("/api/sessions/search?q=hello")).json())
+        assert (await client.get(f"/api/workspaces/{test_workspace.id}/sessions/{session_id}/messages")).status_code == 404
+        assert (await client.post(f"/api/workspaces/{test_workspace.id}/runs", json={"user_message": "x", "session_id": session_id})).status_code == 403
+        assert (await client.patch(f"/api/workspaces/-/sessions/{session_id}", json={"title": "renamed"})).status_code == 200
+        assert (await client.patch(f"/api/workspaces/-/sessions/{session_id}/archive", json={"archived": True})).status_code == 204
+        assert any(item["id"] == session_id for item in (await client.get("/api/sessions/archived")).json())
 
 
 @pytest.mark.asyncio

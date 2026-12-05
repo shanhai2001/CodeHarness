@@ -48,8 +48,8 @@ class SessionTable(Base):
     __tablename__ = "sessions"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
-    workspace_id: Mapped[str] = mapped_column(
-        String, ForeignKey("workspaces.id"), nullable=False
+    workspace_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("workspaces.id"), nullable=True
     )
     agent_id: Mapped[str] = mapped_column(String, nullable=False)
     thread_id: Mapped[str] = mapped_column(String, nullable=False, unique=True)
