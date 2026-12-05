@@ -31,7 +31,8 @@ class RunRequest:
     workspace_path: Path
     user_message: str
     session_id: str | None = None
-    workspace_id: str = "default"
+    workspace_id: str | None = "default"
+    existing_run_id: str | None = None
 
 
 @dataclass
@@ -164,19 +165,21 @@ class AgentServiceV2:
             )
             await self.session_repo.create(session)
 
-        # Create run
-        run = Run(
-            id=str(uuid.uuid4()),
-            session_id=session.id,
-            status=RunStatus.RUNNING,
-            user_message=request.user_message,
-            result=None,
-            error=None,
-            usage_total_tokens=None,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
-        )
-        await self.run_repo.create(run)
+        if request.existing_run_id:
+            run = await self.run_repo.get(request.existing_run_id)
+            if not run or run.session_id != session.id or run.status != RunStatus.RUNNING:
+                raise ValueError("Run is not available for execution")
+            if run.user_message != request.user_message:
+                raise ValueError("Run message does not match persisted request")
+        else:
+            run = Run(
+                id=str(uuid.uuid4()), session_id=session.id, status=RunStatus.RUNNING,
+                user_message=request.user_message, result=None, error=None,
+                usage_total_tokens=None, created_at=datetime.utcnow(), updated_at=datetime.utcnow(),
+            )
+            await self.run_repo.create(run)
+            # Durable tool claims use independent transactions and require a committed run.
+            await self.run_repo.commit()
 
         # Publish start event
         self.event_bus.publish(
@@ -236,13 +239,16 @@ class AgentServiceV2:
             config = {"configurable": {"thread_id": run.id}}
             async with self._open_graph() as graph:
                 final_state = await graph.ainvoke(initial_state, config=config)
-            return await self._save_graph_result(run.id, final_state)
+            result = await self._save_graph_result(run.id, final_state)
+            await self.run_repo.commit()
+            return result
 
         except Exception as e:
             # Update run as failed with error
             await self.run_repo.update_result(
                 run.id, status=RunStatus.FAILED, error=str(e)
             )
+            await self.run_repo.commit()
 
             # Publish failure
             self.event_bus.publish(
@@ -315,6 +321,39 @@ class AgentServiceV2:
                 raise ValueError(result.error)
             if not await self.run_repo.claim_waiting(run_id):
                 raise ValueError("Run was already resumed or cancelled")
+            final_state = await graph.ainvoke(Command(resume=answer), config=config)
+        result = await self._save_graph_result(run_id, final_state)
+        await self.run_repo.commit()
+        return result
+
+    async def pending_question(self, run_id: str) -> dict:
+        """Read the persisted interrupt without advancing the graph."""
+        if self.checkpoint_path is None:
+            raise ValueError("A persistent checkpointer is required")
+        run = await self.run_repo.get(run_id)
+        if not run or run.status != RunStatus.WAITING_USER:
+            raise ValueError("Run is not waiting for an answer")
+        async with self._open_graph() as graph:
+            snapshot = await graph.aget_state({"configurable": {"thread_id": run_id}})
+        interruptions = [item for task in snapshot.tasks for item in task.interrupts]
+        if len(interruptions) != 1:
+            raise ValueError("Waiting checkpoint is missing or ambiguous")
+        return interruptions[0].value
+
+    async def resume_claimed(self, run_id: str, answer: Any) -> ExecutionResult:
+        """Continue a run already claimed by the caller in a committed transaction."""
+        run = await self.run_repo.get(run_id)
+        if not run or run.status != RunStatus.RUNNING:
+            raise ValueError("Run has not been claimed for resumption")
+        config = {"configurable": {"thread_id": run_id}}
+        async with self._open_graph() as graph:
+            snapshot = await graph.aget_state(config)
+            interruptions = [item for task in snapshot.tasks for item in task.interrupts]
+            if len(interruptions) != 1:
+                raise ValueError("Waiting checkpoint is missing or ambiguous")
+            result = AskUserTool().execute(interruptions[0].value, {"user_answer": answer})
+            if result.status != "success":
+                raise ValueError(result.error)
             final_state = await graph.ainvoke(Command(resume=answer), config=config)
         result = await self._save_graph_result(run_id, final_state)
         await self.run_repo.commit()

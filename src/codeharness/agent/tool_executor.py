@@ -28,6 +28,10 @@ class AuthzDecision:
     reason: str
 
 
+class ToolExecutionStateUnknown(RuntimeError):
+    """The tool may have produced side effects but its result was not persisted."""
+
+
 class ToolExecutorProtocol(Protocol):
     """Protocol for tool execution."""
 
@@ -240,24 +244,26 @@ class ToolExecutor:
                 )
 
                 if not commit_success:
-                    # Completion commit failed - execution remains in RUNNING (effectively UNKNOWN)
-                    # Return result but warn about state
-                    # Note: This is a rare case where the tool executed but we couldn't record the result
-                    pass
+                    raise ToolExecutionStateUnknown("工具执行结果未能持久化，状态未知；请检查后再操作")
 
                 return result
 
+            except ToolExecutionStateUnknown:
+                raise
             except Exception as e:
                 # Tool execution failed
                 error_msg = str(e)
 
                 # Attempt to record failure
-                await self.durable_tool_execution_repo.record_completion(
+                recorded = await self.durable_tool_execution_repo.record_completion(
                     execution_id=execution_id,
                     status=ToolExecutionStatus.FAILED,
                     result=None,
                     error=error_msg,
                 )
+
+                if not recorded:
+                    raise ToolExecutionStateUnknown("工具失败状态未能持久化，状态未知；请检查后再操作") from e
 
                 return ToolResult(status="error", error=error_msg)
 

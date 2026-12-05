@@ -10,7 +10,7 @@ import pytest
 from codeharness.agent.events import Event, EventBus, EventType
 from codeharness.agent.model import ModelMessage, ModelResponse, ModelUsage
 from codeharness.agent.service import AgentService, RunRequest
-from codeharness.agent.tool_executor import AuthzDecision, ToolExecutor
+from codeharness.agent.tool_executor import AuthzDecision, ToolExecutor, ToolExecutionStateUnknown
 from codeharness.infrastructure.models import PermissionMode, RunStatus, ToolExecutionStatus, Workspace
 from codeharness.infrastructure.repositories import RunRepository, SessionRepository
 from codeharness.workspace.builtin_tools import ReadFileTool, create_builtin_tools
@@ -111,6 +111,20 @@ async def test_tool_executor_allows_explicit_workspace_write(tool_registry: Tool
     result = await executor.execute(tool_call, workspace_id="ws_1", context={"run_id": "run_1"})
     assert result.status == "success"
     assert (tmp_path / "workspace" / "allowed.txt").read_text() == "data"
+
+
+@pytest.mark.asyncio
+async def test_durable_write_stops_if_result_cannot_be_recorded(tool_registry, tmp_path):
+    from codeharness.infrastructure.repositories.durable_tool_execution import ClaimOutcome, ClaimResult
+    repository = AsyncMock()
+    repository.try_claim.return_value = ClaimOutcome(result=ClaimResult.CLAIMED, execution=Mock(id="e"))
+    repository.record_completion.return_value = False
+    executor = ToolExecutor(tool_registry, durable_tool_execution_repo=repository, permission_mode=PermissionMode.WORKSPACE_WRITE)
+    call = ToolCall(id="w", name="write_file", arguments={"path": "written.txt", "content": "data", "expected_hash": None})
+    with pytest.raises(ToolExecutionStateUnknown, match="状态未知"):
+        await executor.execute(call, "ws", {"run_id": "run"})
+    assert (tmp_path / "workspace" / "written.txt").read_text() == "data"
+    repository.record_completion.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -103,6 +103,37 @@ async def test_service_persists_and_resumes_waiting_run(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_service_commits_run_before_durable_tool_execution(tmp_path):
+    from codeharness.infrastructure.database import Database
+    from codeharness.infrastructure.repositories.durable_tool_execution import DurableToolExecutionRepository
+
+    (tmp_path / "example.txt").write_text("example")
+    db = Database(tmp_path / "app.sqlite")
+    await db.initialize()
+    provider = AsyncMock()
+    provider.generate.side_effect = [
+        ModelResponse(content=None, tool_calls=[{"id": "read-1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"example.txt"}'}}], usage=None, finish_reason="tool_calls"),
+        ModelResponse(content="done", tool_calls=None, usage=None, finish_reason="stop"),
+    ]
+    registry = ToolRegistry()
+    for tool in create_builtin_tools(FileSystem(tmp_path)):
+        registry.register(tool)
+    try:
+        async with db.get_session() as session:
+            await WorkspaceRepository(session).create(Workspace(id="ws", name="test", root_path=str(tmp_path), permission_mode=PermissionMode.READ_ONLY, created_at=datetime.now()))
+            await session.commit()
+            executor = ToolExecutor(registry, durable_tool_execution_repo=DurableToolExecutionRepository(db))
+            service = AgentServiceV2(provider, registry, executor, SessionRepository(session), RunRepository(session), EventBus(), str(tmp_path / "check.sqlite"))
+            result = await service.execute(RunRequest(workspace_path=tmp_path, workspace_id="ws", user_message="read file"))
+            assert result.status == RunStatus.COMPLETED
+            assert provider.generate.await_count == 2
+            tool_messages = provider.generate.await_args.kwargs["messages"]
+            assert any(m.role == "tool" and "example" in m.content for m in tool_messages)
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_tool_node_processes_one_call_before_checkpoint():
     executor = AsyncMock()
     executor.execute.return_value = ToolResult(status="success", content="ok")

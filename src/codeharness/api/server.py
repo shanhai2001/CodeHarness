@@ -155,6 +155,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+from codeharness.api.agent_runs import make_agent_router
+app.include_router(make_agent_router(lambda: database, lambda: model_provider))
+
 
 # Workspace endpoints
 

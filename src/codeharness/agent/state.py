@@ -26,7 +26,7 @@ class AgentState(TypedDict):
     max_iterations: int
 
     # Session context
-    workspace_id: str
+    workspace_id: str | None
     session_id: str
     run_id: str
 
