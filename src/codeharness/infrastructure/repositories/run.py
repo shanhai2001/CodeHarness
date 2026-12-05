@@ -42,7 +42,7 @@ class RunRepositoryProtocol(Protocol):
         ...
 
     async def list_by_session(
-        self, session_id: str, limit: int = 50, exclude_run_id: str | None = None
+        self, session_id: str, limit: int | None = 50, exclude_run_id: str | None = None
     ) -> list[Run]:
         """List runs for a session."""
         ...
@@ -180,7 +180,7 @@ class RunRepository:
         )
 
     async def list_by_session(
-        self, session_id: str, limit: int = 50, exclude_run_id: str | None = None
+        self, session_id: str, limit: int | None = 50, exclude_run_id: str | None = None
     ) -> list[Run]:
         """
         List runs for a session, ordered by created_at descending.
@@ -198,7 +198,9 @@ class RunRepository:
         if exclude_run_id:
             stmt = stmt.where(RunTable.id != exclude_run_id)
 
-        stmt = stmt.order_by(RunTable.created_at.desc()).limit(limit)
+        stmt = stmt.order_by(RunTable.created_at.desc())
+        if limit is not None:
+            stmt = stmt.limit(limit)
 
         result = await self._session.execute(stmt)
         rows = result.scalars().all()

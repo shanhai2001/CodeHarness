@@ -7,6 +7,7 @@ from codeharness.agent.langchain_utils import (
     model_message_to_langchain,
 )
 from codeharness.agent.model import ModelMessage, ModelProvider
+from codeharness.agent.session_manager import ContextWindowManager
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutor
 from codeharness.agent.tool_parser import parse_tool_calls, tool_definition_to_openai
@@ -31,6 +32,9 @@ async def model_node(
     Returns:
         State updates (messages, pending_tool_calls, etc.)
     """
+    if ContextWindowManager(max_tokens=8000).should_trim(state["messages"]):
+        raise ValueError("Estimated context exceeds the token budget; no messages were discarded")
+
     # Publish event
     event_bus.publish(
         Event(

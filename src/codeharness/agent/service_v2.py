@@ -156,7 +156,7 @@ class AgentServiceV2:
             if load_history and request.session_id:
                 # Load past runs excluding current one to prevent duplication
                 past_runs = await self.run_repo.list_by_session(
-                    session.id, limit=10, exclude_run_id=run.id
+                    session.id, limit=None, exclude_run_id=run.id
                 )
 
                 # Sort by created_at (oldest first) to build chronological history
@@ -174,17 +174,14 @@ class AgentServiceV2:
                         assistant_msg = ModelMessage(role="assistant", content=past_run.result)
                         messages.append(model_message_to_langchain(assistant_msg))
 
-                # Trim if needed
-                context_manager = ContextWindowManager(max_tokens=8000)
-                if context_manager.should_trim(messages):
-                    messages = context_manager.trim_messages(messages)
-
             # Build initial state with LangChain messages
             user_message = ModelMessage(role="user", content=request.user_message)
             lc_user_message = model_message_to_langchain(user_message)
 
             # Combine history with new message
             all_messages = messages + [lc_user_message]
+            if ContextWindowManager(max_tokens=8000).should_trim(all_messages):
+                raise ValueError("Estimated context exceeds the token budget; no messages were discarded")
 
             initial_state: AgentState = {
                 "messages": all_messages,

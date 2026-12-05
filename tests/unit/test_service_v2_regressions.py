@@ -67,6 +67,40 @@ class MockGraph:
         }
 
 
+@pytest.mark.asyncio
+async def test_oversized_input_fails_before_model(agent_service, mock_run_repo, tmp_path):
+    result = await agent_service.execute(RunRequest(workspace_path=tmp_path, user_message="x" * 32000))
+
+    assert result.status == RunStatus.FAILED
+    assert "token budget" in result.error
+    assert agent_service.graph.last_state is None
+    mock_run_repo.update_result.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_large_history_fails_instead_of_discarding(agent_service, mock_session_repo, mock_run_repo, tmp_path):
+    now = datetime.utcnow()
+    mock_session_repo.get.return_value = Session(
+        id="session", workspace_id="default", agent_id="default", thread_id="thread",
+        title="test", created_at=now, updated_at=now,
+    )
+    mock_run_repo.list_by_session.return_value = [Run(
+        id="old", session_id="session", status=RunStatus.COMPLETED,
+        user_message="x" * 32000, result="ok", error=None, usage_total_tokens=0,
+        created_at=now, updated_at=now,
+    )]
+
+    result = await agent_service.execute(
+        RunRequest(workspace_path=tmp_path, user_message="next", session_id="session"),
+        load_history=True,
+    )
+
+    assert result.status == RunStatus.FAILED
+    assert "token budget" in result.error
+    assert mock_run_repo.list_by_session.await_args.kwargs["limit"] is None
+    assert agent_service.graph.last_state is None
+
+
 @pytest.fixture
 def mock_session_repo():
     """Create mock session repository."""
