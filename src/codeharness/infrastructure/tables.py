@@ -100,6 +100,9 @@ class AgentRunTable(Base):
     __tablename__ = "agent_runs"
     run_id: Mapped[str] = mapped_column(String, ForeignKey("runs.id"), primary_key=True)
     permission_mode: Mapped[str] = mapped_column(String, nullable=False)
+    model_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
+    omit_temperature: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     resume_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     resume_tool_call_id: Mapped[str | None] = mapped_column(String, nullable=True)
     __table_args__ = (CheckConstraint("permission_mode IN ('read-only', 'workspace-write')", name="check_agent_run_mode"),)

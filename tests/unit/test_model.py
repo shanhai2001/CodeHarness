@@ -187,11 +187,21 @@ async def test_stream_response_assembles_tool_calls():
 
     provider = OpenAIProvider(api_key="test")
     provider.client.chat.completions.create = AsyncMock(return_value=stream())
-    events = [event async for event in provider.stream_response([ModelMessage(role="user", content="hi")])]
+    selected = provider.with_options("model-b", "high")
+    events = [event async for event in selected.stream_response([ModelMessage(role="user", content="hi")])]
     assert events[:2] == ["Hello", "!"]
     assert isinstance(events[-1], ModelResponse)
     assert events[-1].content == "Hello!"
     assert events[-1].tool_calls[0]["function"]["arguments"] == '{"path":"a"}'
+    assert provider.client.chat.completions.create.await_args.kwargs["model"] == "model-b"
+    assert provider.client.chat.completions.create.await_args.kwargs["reasoning_effort"] == "high"
+    assert "temperature" not in provider.client.chat.completions.create.await_args.kwargs
+    assert provider.model != "model-b" and provider.reasoning_effort is None
+    provider.client.chat.completions.create.return_value = stream()
+    default_reasoning = provider.with_options("model-b", None, omit_temperature=True)
+    _ = [event async for event in default_reasoning.stream_response([ModelMessage(role="user", content="hi")])]
+    assert "temperature" not in provider.client.chat.completions.create.await_args.kwargs
+    assert "reasoning_effort" not in provider.client.chat.completions.create.await_args.kwargs
 
 
 @pytest.mark.asyncio

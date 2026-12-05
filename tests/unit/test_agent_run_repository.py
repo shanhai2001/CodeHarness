@@ -52,5 +52,5 @@ async def test_existing_agent_runs_gain_answer_identity_column(tmp_path):
     await db.close()
     with sqlite3.connect(path) as connection:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(agent_runs)")}
-        assert "resume_tool_call_id" in columns
+        assert {"resume_tool_call_id", "model_id", "reasoning_effort", "omit_temperature"} <= columns
         assert connection.execute("SELECT permission_mode FROM agent_runs WHERE run_id='old'").fetchone()[0] == "read-only"

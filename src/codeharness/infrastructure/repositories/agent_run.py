@@ -14,15 +14,19 @@ class AgentRunRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def create(self, run_id: str, mode: PermissionMode) -> None:
+    async def create(self, run_id: str, mode: PermissionMode, model_id: str | None = None, reasoning_effort: str | None = None, omit_temperature: bool = False) -> None:
         if mode not in (PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE):
             raise ValueError("Unsupported agent permission mode")
-        self._session.add(AgentRunTable(run_id=run_id, permission_mode=mode.value))
+        self._session.add(AgentRunTable(run_id=run_id, permission_mode=mode.value, model_id=model_id, reasoning_effort=reasoning_effort, omit_temperature=omit_temperature))
         await self._session.flush()
 
     async def mode(self, run_id: str) -> PermissionMode | None:
         value = await self._session.scalar(select(AgentRunTable.permission_mode).where(AgentRunTable.run_id == run_id))
         return PermissionMode(value) if value else None
+
+    async def model_settings(self, run_id: str) -> tuple[str | None, str | None, bool]:
+        row = await self._session.get(AgentRunTable, run_id)
+        return (row.model_id, row.reasoning_effort, row.omit_temperature) if row else (None, None, False)
 
     async def claim_new(self, run_id: str) -> bool:
         result = await self._session.execute(

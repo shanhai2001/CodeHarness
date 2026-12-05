@@ -1,12 +1,14 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown, StopCircle } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown, StopCircle, ChevronDown } from 'lucide-react';
 import { useAppStore } from '../store';
 import { useSessionMessages } from '../hooks/useApi';
 import { useAgentConversation } from '../hooks/useAgentConversation';
+import { getModelOptions } from '../services/api';
 import MessageList from './MessageList';
 import RunStatus from './RunStatus';
 import QuestionDialog from './QuestionDialog';
-import type { AgentMode, Message } from '../types';
+import type { AgentMode, Message, ReasoningEffort } from '../types';
 
 interface SpeechResultEvent extends Event {
   results: ArrayLike<{ isFinal: boolean; [index: number]: { transcript: string } }>;
@@ -46,6 +48,20 @@ export default function ChatContainer() {
   const shouldAutoScrollRef = useRef(true);
 
   const [mode, setMode] = useState<AgentMode>('read-only');
+  const [model, setModel] = useState('');
+  const [effort, setEffort] = useState<ReasoningEffort | ''>('');
+  const modelOptions = useQuery({ queryKey: ['model-options'], queryFn: getModelOptions, staleTime: 60000 });
+
+  useEffect(() => {
+    const data = modelOptions.data;
+    if (!data) return;
+    setModel((current) => data.models.some((item) => item.id === current) ? current : data.default_model || '');
+  }, [modelOptions.data]);
+
+  useEffect(() => {
+    const allowed = modelOptions.data?.models.find((item) => item.id === model)?.reasoning_efforts;
+    if (effort && (!allowed || !allowed.includes(effort))) setEffort('');
+  }, [model, effort, modelOptions.data]);
 
   const {
     currentWorkspace,
@@ -187,7 +203,7 @@ export default function ChatContainer() {
     event.preventDefault();
     const message = input.trim();
     if (!message || isLoading) return;
-    const started = await agent.begin(message, currentWorkspace ? mode : 'read-only');
+    const started = await agent.begin(message, currentWorkspace ? mode : 'read-only', model || undefined, effort || undefined);
     if (started) setInput('');
   };
 
@@ -263,15 +279,24 @@ export default function ChatContainer() {
       <div className={`px-4 pb-5 pt-2 shrink-0${emptyConversation ? (currentWorkspace ? ' relative top-[12px]' : ' relative -top-[52px]') : ''}`}>
         <div className="max-w-[768px] mx-auto">
         {!emptyConversation && <p className="text-center text-xs text-[#999] mb-2">CodeHarness 可能会出错。请核查重要信息。</p>}
-        <div className="mb-2 flex items-center gap-2 text-sm text-[#555]">
-          <label htmlFor="agent-mode">权限模式</label>
-          <select id="agent-mode" value={currentWorkspace ? (isLoading && agent.runMode ? agent.runMode : mode) : 'read-only'} disabled={!currentWorkspace || isLoading} onChange={(event) => setMode(event.target.value as AgentMode)} className="rounded-md border border-[#ddd] bg-white px-2 py-1 focus:outline focus:outline-2 focus:outline-[#555] disabled:opacity-60">
-            <option value="read-only">只读</option>
-            <option value="workspace-write">自动（可修改工作区文件）</option>
-          </select>
-          {currentWorkspace && (isLoading && agent.runMode ? agent.runMode : mode) === 'workspace-write' && <span className="text-xs">不执行命令</span>}
-        </div>
-        <form onSubmit={handleSubmit} className="flex items-center gap-2 min-h-[52px] rounded-[28px] border border-[#e8e8e8] bg-white px-[7px] shadow-[0_2px_12px_rgba(0,0,0,0.06)]">
+        <form onSubmit={handleSubmit} className="rounded-[24px] border border-[#e8e8e8] bg-white px-3 pt-2 pb-2 shadow-[0_2px_12px_rgba(0,0,0,0.06)]">
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
+            rows={2}
+            placeholder="询问 CodeHarness"
+            disabled={isLoading}
+            aria-label="Message"
+            className="block w-full min-w-0 px-2 py-3 bg-transparent outline-none text-[15px] leading-6 placeholder:text-[#999] disabled:cursor-not-allowed resize-none max-h-48"
+          />
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
           <div ref={contextMenuRef} className="relative shrink-0" onKeyDown={(event) => {
             if (event.key === 'Escape') { setContextMenuOpen(false); event.currentTarget.querySelector('button')?.focus(); }
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -300,22 +325,34 @@ export default function ChatContainer() {
               }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[#f1f1f1]"><Folder size={16} />插入工作空间路径</button>
             </div>}
           </div>
-          <textarea
-            ref={inputRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-            rows={1}
-            placeholder="询问 CodeHarness"
-            disabled={isLoading}
-            aria-label="Message"
-            className="flex-1 min-w-0 px-2 py-3 bg-transparent outline-none text-[15px] leading-6 placeholder:text-[#999] disabled:cursor-not-allowed resize-none max-h-48"
-          />
+          <div className="relative min-w-0 shrink-0">
+            <label htmlFor="agent-mode" className="sr-only">权限模式</label>
+            <select id="agent-mode" value={currentWorkspace ? (isLoading && agent.runMode ? agent.runMode : mode) : 'read-only'} disabled={!currentWorkspace || isLoading} onChange={(event) => setMode(event.target.value as AgentMode)} title={(isLoading && agent.runMode ? agent.runMode : mode) === 'workspace-write' ? '可修改工作区文件，不执行命令' : '只读工作区文件'} className="max-w-[104px] appearance-none rounded-full py-2 pl-3 pr-7 text-sm text-[#555] hover:bg-[#f1f1f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#555] disabled:opacity-60 sm:max-w-none">
+              <option value="read-only">只读</option>
+              <option value="workspace-write">自动</option>
+            </select>
+            <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#777]" />
+          </div>
+          <div className="relative min-w-0 shrink">
+            <label htmlFor="agent-model" className="sr-only">模型</label>
+            <select id="agent-model" aria-label="模型" value={isLoading && agent.runModel ? agent.runModel : model} disabled={isLoading || !modelOptions.data || modelOptions.data.models.length < 2} onChange={(event) => { setModel(event.target.value); setEffort(''); }} title={modelOptions.isError ? '无法加载模型配置' : (isLoading && agent.runModel ? agent.runModel : model) || '选择模型'} className="max-w-[100px] appearance-none truncate rounded-full py-2 pl-3 pr-7 text-sm text-[#555] hover:bg-[#f1f1f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#555] disabled:opacity-60 sm:max-w-[200px]">
+              {!modelOptions.data?.models.length && <option value="">{modelOptions.isError ? '模型不可用' : modelOptions.isLoading ? '加载模型…' : '未配置模型'}</option>}
+              {agent.runModel && !modelOptions.data?.models.some((item) => item.id === agent.runModel) && <option value={agent.runModel}>{agent.runModel}</option>}
+              {modelOptions.data?.models.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
+            </select>
+            <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#777]" />
+          </div>
+          <div className="relative shrink-0">
+            <label htmlFor="agent-effort" className="sr-only">思考强度</label>
+            <select id="agent-effort" aria-label="思考强度" aria-describedby="agent-effort-help" value={isLoading && agent.runModel ? agent.runEffort || '' : effort} disabled={isLoading || !(modelOptions.data?.models.find((item) => item.id === model)?.reasoning_efforts.length)} onChange={(event) => setEffort(event.target.value as ReasoningEffort | '')} title="思考强度由模型提供商支持情况决定" className="max-w-[110px] appearance-none truncate rounded-full py-2 pl-3 pr-7 text-sm text-[#555] hover:bg-[#f1f1f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#555] disabled:opacity-60 sm:max-w-none">
+              <option value="">默认思考</option>
+              {isLoading && agent.runEffort && !modelOptions.data?.models.find((item) => item.id === agent.runModel)?.reasoning_efforts.includes(agent.runEffort) && <option value={agent.runEffort}>{agent.runEffort}</option>}
+              {(modelOptions.data?.models.find((item) => item.id === (isLoading && agent.runModel ? agent.runModel : model))?.reasoning_efforts || []).map((value) => <option key={value} value={value}>{{ low: '轻量思考', medium: '标准思考', high: '深入思考', xhigh: '更深入思考' }[value]}</option>)}
+            </select>
+            <span id="agent-effort-help" className="sr-only">仅显示后端配置中声明支持的思考强度。</span>
+            <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#777]" />
+          </div>
+          <div className="flex-1" />
           {SpeechRecognition && <button type="button" onClick={toggleDictation} disabled={isLoading} aria-label={isListening ? '停止语音输入' : '语音输入'} title={isListening ? '停止语音输入' : '语音输入（使用浏览器语音识别）'} className="p-2 rounded-full hover:bg-[#f1f1f1] disabled:opacity-40">
             {isListening ? <Square size={20} /> : <Mic size={20} />}
           </button>}
@@ -327,6 +364,7 @@ export default function ChatContainer() {
           >
             <ArrowUp size={20} />
           </button>
+          </div>
         </form>
         {emptyConversation && currentWorkspace && <div className="mt-6 space-y-1 text-[#8f8f8f]">
           <button type="button" onClick={() => { setInput('帮我了解这个项目的结构和主要功能'); inputRef.current?.focus(); }} className="flex w-full items-center gap-3 rounded-lg px-4 py-2 text-left text-sm hover:bg-[#f0f0f0] hover:text-[#333]">

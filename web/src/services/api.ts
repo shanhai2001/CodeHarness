@@ -6,7 +6,7 @@ import type {
   CreateRunRequest
 } from '../types';
 import type { Message } from '../types';
-import type { AgentMode, AgentRun } from '../types';
+import type { AgentMode, AgentRun, ModelOptions, ReasoningEffort } from '../types';
 
 const API_BASE = '/api';
 
@@ -28,7 +28,11 @@ async function agentRequest<T>(url: string, init?: RequestInit): Promise<T> {
   return response.json();
 }
 
-export function startAgentRun(workspaceId: string, data: {run_id: string; user_message: string; session_id?: string; permission_mode: AgentMode}) {
+export function getModelOptions() {
+  return agentRequest<ModelOptions>(`${API_BASE}/model-options`);
+}
+
+export function startAgentRun(workspaceId: string, data: {run_id: string; user_message: string; session_id?: string; permission_mode: AgentMode; model_id?: string; reasoning_effort?: ReasoningEffort}) {
   return agentRequest<{run_id: string; session_id: string; status: string}>(`${API_BASE}/workspaces/${workspaceId}/agent-runs`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });

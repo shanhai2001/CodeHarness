@@ -40,13 +40,15 @@ class StartAgentRun(BaseModel):
     user_message: str = Field(min_length=1, max_length=100000)
     session_id: str | None = None
     permission_mode: Literal["read-only", "workspace-write"] = "read-only"
+    model_id: str | None = Field(default=None, min_length=1, max_length=200)
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"] | None = None
 
 
 class AnswerQuestion(BaseModel):
     answer: str | list[str]
 
 
-def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRouter:
+def make_agent_router(get_database: Callable, get_provider: Callable, get_model_config: Callable = lambda: None) -> APIRouter:
     router = APIRouter()
     tasks: dict[str, asyncio.Task] = {}
 
@@ -78,6 +80,22 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
         if db is None:
             raise HTTPException(status_code=503, detail="Database not initialized")
         return db
+
+    def model_options(provider):
+        config = get_model_config()
+        default_id = getattr(provider, "model", None)
+        choices = {item.id: list(item.reasoning_efforts) for item in config.choices} if config and callable(getattr(provider, "with_options", None)) else {}
+        if default_id and default_id not in choices:
+            choices[default_id] = []
+        return default_id, choices
+
+    @router.get("/api/model-options")
+    async def get_model_options():
+        provider = get_provider()
+        if provider is None:
+            return {"default_model": None, "models": []}
+        default_id, choices = model_options(provider)
+        return {"default_model": default_id, "models": [{"id": key, "reasoning_efforts": value} for key, value in choices.items()]}
 
     async def owned_run(db, workspace_id, run_id):
         async with db.get_session() as session:
@@ -137,6 +155,12 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
                 mode = await AgentRunRepository(session).mode(run_id)
                 if not run or mode is None:
                     return
+                selected_model, reasoning_effort, omit_temperature = await AgentRunRepository(session).model_settings(run_id)
+                if selected_model is not None:
+                    if callable(getattr(provider, "with_options", None)):
+                        provider = provider.with_options(selected_model, reasoning_effort, omit_temperature)
+                    elif getattr(provider, "model", None) != selected_model or reasoning_effort is not None:
+                        raise ValueError("Configured model provider cannot select a model")
                 service = await service_for(db, provider, session, workspace_id, mode, bus)
                 if answer is None:
                     result = await service.execute(RunRequest(workspace_path=Path("."), workspace_id=workspace_id,
@@ -184,6 +208,9 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
         db, provider = require_ready()
         workspace_id = None if workspace_id == "-" else workspace_id
         mode = PermissionMode(request.permission_mode)
+        default_model, choices = model_options(provider)
+        selected_model = request.model_id or default_model
+        omit_temperature = bool(choices.get(selected_model, []))
         if workspace_id is None and mode != PermissionMode.READ_ONLY:
             raise HTTPException(status_code=400, detail="选择工作空间后才能启用自动模式")
         run_id = str(request.run_id)
@@ -197,7 +224,8 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
             if existing:
                 conversation = await SessionRepository(session).get(existing.session_id)
                 saved_mode = await AgentRunRepository(session).mode(run_id)
-                if not conversation or conversation.workspace_id != workspace_id or existing.user_message != request.user_message or saved_mode != mode or (request.session_id and request.session_id != existing.session_id):
+                saved_model, saved_effort, _ = await AgentRunRepository(session).model_settings(run_id)
+                if not conversation or conversation.workspace_id != workspace_id or existing.user_message != request.user_message or saved_mode != mode or (request.model_id is not None and saved_model != request.model_id) or saved_effort != request.reasoning_effort or (request.session_id and request.session_id != existing.session_id):
                     raise HTTPException(status_code=409, detail="Run identifier already used")
                 if existing.status == RunStatus.CREATED:
                     await session.commit()
@@ -207,6 +235,10 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
                         launch(db, provider, run_id, workspace_id)
                         return {"run_id": run_id, "session_id": existing.session_id, "status": "RUNNING"}
                 return {"run_id": run_id, "session_id": existing.session_id, "status": existing.status.value}
+            if request.model_id and request.model_id not in choices:
+                raise HTTPException(status_code=400, detail="所选模型未配置")
+            if request.reasoning_effort and (not selected_model or request.reasoning_effort not in choices.get(selected_model, [])):
+                raise HTTPException(status_code=400, detail="所选模型不支持该思考强度")
             conversation = await SessionRepository(session).get(request.session_id) if request.session_id else None
             if request.session_id and (not conversation or conversation.workspace_id != workspace_id):
                 raise HTTPException(status_code=404, detail="Session not found")
@@ -227,7 +259,7 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
             run = Run(id=run_id, session_id=conversation.id, status=RunStatus.CREATED, user_message=request.user_message,
                       result=None, error=None, usage_total_tokens=None, created_at=now, updated_at=now)
             await RunRepository(session).create(run)
-            await AgentRunRepository(session).create(run_id, mode)
+            await AgentRunRepository(session).create(run_id, mode, selected_model, request.reasoning_effort, omit_temperature)
             await session.commit()
         async with db.get_session() as session:
             claimed = await AgentRunRepository(session).claim_new(run_id)
@@ -240,6 +272,8 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
         db, provider = require_database(), get_provider()
         workspace_id = None if workspace_id == "-" else workspace_id
         run, conversation, mode = await owned_run(db, workspace_id, run_id)
+        async with db.get_session() as session:
+            selected_model, reasoning_effort, _ = await AgentRunRepository(session).model_settings(run_id)
         question = None
         if run.status == RunStatus.WAITING_USER:
             async with db.get_session() as session:
@@ -248,7 +282,7 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
         return {"run_id": run.id, "session_id": run.session_id, "workspace_id": workspace_id,
                 "status": run.status.value, "user_message": run.user_message, "assistant_message": run.result,
                 "error": run.error, "created_at": run.created_at.isoformat(), "question": question,
-                "permission_mode": mode.value,
+                "permission_mode": mode.value, "model_id": selected_model, "reasoning_effort": reasoning_effort,
                 "execution_state": "unknown" if run.status in (RunStatus.CREATED, RunStatus.RUNNING) and run_id not in tasks else "known"}
 
     @router.get("/api/workspaces/{workspace_id}/sessions/{session_id}/active-agent-run")

@@ -10,8 +10,16 @@ from codeharness.infrastructure.config import (
     DatabaseConfig,
     LoggingConfig,
     ModelConfig,
+    ModelChoice,
     WorkspaceConfig,
 )
+
+
+def test_model_choices_reject_duplicate_ids_and_efforts():
+    with pytest.raises(ValueError, match="Model IDs must be unique"):
+        ModelConfig(model="example", choices=[ModelChoice(id="same"), ModelChoice(id="same")])
+    with pytest.raises(ValueError, match="Reasoning levels must be unique"):
+        ModelChoice(id="example", reasoning_efforts=["low", "low"])
 
 
 def test_model_config_defaults():

@@ -59,6 +59,16 @@ pnpm dev
 
 前端将在 http://localhost:5173 启动。
 
+### 输入框中的模型与思考强度
+
+输入框显示后端当前配置的模型。要提供更多模型或思考强度，可在后端环境变量中声明同一个 OpenAI 兼容接口实际支持的选项，例如：
+
+```bash
+export CODEHARNESS_MODEL__CHOICES='[{"id":"your-model-id","reasoning_efforts":["low","medium","high"]}]'
+```
+
+将示例 ID 替换为提供商实际提供的模型 ID；所有选项使用同一个后端 API 地址和凭据。可声明的强度为 `low`、`medium`、`high`、`xhigh`；未声明强度的模型使用模型默认值。声明了思考强度的模型请求不会传入 `temperature`。配置变更后需重启后端；进行中的运行继续使用创建时的模型和强度。应只声明该提供商的 Chat Completions 接口实际支持工具调用和相应 `reasoning_effort` 的模型与选项。
+
 ### 构建生产版本
 
 ```bash

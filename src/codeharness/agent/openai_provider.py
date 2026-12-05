@@ -1,4 +1,5 @@
 """OpenAI model provider implementation."""
+import copy
 import json
 from typing import AsyncGenerator, AsyncIterator
 
@@ -25,6 +26,16 @@ class OpenAIProvider:
         # Network failures can leave request state unknown; do not replay automatically.
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0)
         self.model = model
+        self.reasoning_effort: str | None = None
+        self.omit_temperature = False
+
+    def with_options(self, model: str, reasoning_effort: str | None, omit_temperature: bool = False) -> "OpenAIProvider":
+        """Create an isolated run configuration while sharing the HTTP client."""
+        provider = copy.copy(self)
+        provider.model = model
+        provider.reasoning_effort = reasoning_effort
+        provider.omit_temperature = omit_temperature
+        return provider
 
     async def generate(
         self,
@@ -46,6 +57,11 @@ class OpenAIProvider:
 
         if max_tokens:
             params["max_tokens"] = max_tokens
+
+        if self.reasoning_effort is not None:
+            params["reasoning_effort"] = self.reasoning_effort
+        if self.reasoning_effort is not None or self.omit_temperature:
+            params.pop("temperature", None)
 
         if tools:
             params["tools"] = tools
@@ -108,6 +124,11 @@ class OpenAIProvider:
         if max_tokens:
             params["max_tokens"] = max_tokens
 
+        if self.reasoning_effort is not None:
+            params["reasoning_effort"] = self.reasoning_effort
+        if self.reasoning_effort is not None or self.omit_temperature:
+            params.pop("temperature", None)
+
         if tools:
             params["tools"] = tools
             params["tool_choice"] = "auto"
@@ -133,6 +154,10 @@ class OpenAIProvider:
                   "temperature": temperature, "stream": True}
         if max_tokens is not None:
             params["max_tokens"] = max_tokens
+        if self.reasoning_effort is not None:
+            params["reasoning_effort"] = self.reasoning_effort
+        if self.reasoning_effort is not None or self.omit_temperature:
+            params.pop("temperature", None)
         if tools:
             params["tools"] = tools
             params["tool_choice"] = "auto"

@@ -34,11 +34,14 @@ class Database:
         if self.db_path.exists():
             with sqlite3.connect(self.db_path) as db:
                 agent_columns = db.execute("PRAGMA table_info(agent_runs)").fetchall()
-                if agent_columns and not any(c[1] == "resume_tool_call_id" for c in agent_columns):
+                wanted = {"resume_tool_call_id": "VARCHAR", "model_id": "VARCHAR", "reasoning_effort": "VARCHAR", "omit_temperature": "BOOLEAN NOT NULL DEFAULT 0"}
+                if agent_columns and any(name not in {c[1] for c in agent_columns} for name in wanted):
                     db.execute("BEGIN IMMEDIATE")
                     agent_columns = db.execute("PRAGMA table_info(agent_runs)").fetchall()
-                    if not any(c[1] == "resume_tool_call_id" for c in agent_columns):
-                        db.execute("ALTER TABLE agent_runs ADD COLUMN resume_tool_call_id VARCHAR")
+                    existing = {c[1] for c in agent_columns}
+                    for name, column_type in wanted.items():
+                        if name not in existing:
+                            db.execute(f"ALTER TABLE agent_runs ADD COLUMN {name} {column_type}")
                     db.commit()
                 columns = db.execute("PRAGMA table_info(sessions)").fetchall()
                 if any(c[1] == "workspace_id" and c[3] for c in columns):

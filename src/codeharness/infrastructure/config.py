@@ -3,8 +3,29 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class ModelChoice(BaseModel):
+    """A configured model and the reasoning levels supported by its provider."""
+
+    id: str = Field(min_length=1, max_length=200)
+    reasoning_efforts: list[Literal["low", "medium", "high", "xhigh"]] = Field(default_factory=list)
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value):
+        if value != value.strip() or not value.strip():
+            raise ValueError("Model ID must not contain surrounding whitespace")
+        return value
+
+    @field_validator("reasoning_efforts")
+    @classmethod
+    def unique_efforts(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("Reasoning levels must be unique")
+        return value
 
 
 class ModelConfig(BaseSettings):
@@ -16,9 +37,17 @@ class ModelConfig(BaseSettings):
         default="https://api.openai.com/v1", description="Base URL for API endpoint"
     )
     model: str = Field(default="gpt-4o", description="Model name to use")
+    choices: list[ModelChoice] = Field(default_factory=list, description="Selectable models and supported reasoning levels")
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Sampling temperature")
     max_tokens: int | None = Field(default=None, description="Maximum tokens in response")
     timeout: int = Field(default=60, description="Request timeout in seconds")
+
+    @field_validator("choices")
+    @classmethod
+    def unique_choices(cls, value):
+        if len(value) != len({item.id for item in value}):
+            raise ValueError("Model IDs must be unique")
+        return value
 
     @model_validator(mode='after')
     def apply_bailian_fallback(self) -> 'ModelConfig':

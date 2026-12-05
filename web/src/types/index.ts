@@ -54,6 +54,11 @@ export interface CreateRunRequest {
 }
 
 export type AgentMode = 'read-only' | 'workspace-write';
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
+export interface ModelOptions {
+  default_model: string | null;
+  models: { id: string; reasoning_efforts: ReasoningEffort[] }[];
+}
 export interface AgentQuestion {
   tool_call_id: string;
   question: string;
@@ -71,6 +76,8 @@ export interface AgentRun {
   created_at: string;
   question: AgentQuestion | null;
   permission_mode: AgentMode;
+  model_id: string | null;
+  reasoning_effort: ReasoningEffort | null;
   execution_state: 'known' | 'unknown';
 }
 

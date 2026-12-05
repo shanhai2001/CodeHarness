@@ -156,7 +156,7 @@ app = FastAPI(
 )
 
 from codeharness.api.agent_runs import make_agent_router
-app.include_router(make_agent_router(lambda: database, lambda: model_provider))
+app.include_router(make_agent_router(lambda: database, lambda: model_provider, lambda: app_config.model if app_config else None))
 
 
 # Workspace endpoints

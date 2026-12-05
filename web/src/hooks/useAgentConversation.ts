@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../store';
 import { ApiError, answerAgentQuestion, cancelAgentRun, getActiveAgentRun, getAgentRun, getSessionMessages, getWorkspace, recoverAgentRun, startAgentRun } from '../services/api';
-import type { AgentMode, AgentQuestion } from '../types';
+import type { AgentMode, AgentQuestion, ReasoningEffort } from '../types';
 
 type Tracked = { workspaceId: string; sessionId: string; runId: string };
 type Pending = { workspaceId: string; runId: string };
@@ -44,6 +44,8 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
   const [streamText, setStreamText] = useState('');
   const [unknown, setUnknown] = useState(false);
   const [runMode, setRunMode] = useState<AgentMode | null>(null);
+  const [runModel, setRunModel] = useState<string | null>(null);
+  const [runEffort, setRunEffort] = useState<ReasoningEffort | null>(null);
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [answerPending, setAnswerPending] = useState(false);
   const [epoch, setEpoch] = useState(0);
@@ -81,6 +83,8 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     setStreamText('');
     setUnknown(false);
     setRunMode(null);
+    setRunModel(null);
+    setRunEffort(null);
     cursor.current = 0;
     if (!sessionId) {
       if (!starting.current) setIsLoading(false);
@@ -110,6 +114,8 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
         const run = await getAgentRun(tracked.workspaceId, tracked.runId);
         if (!alive || !current(tracked.workspaceId, tracked.sessionId)) return;
         setRunMode(run.permission_mode);
+        setRunModel(run.model_id);
+        setRunEffort(run.reasoning_effort);
         if (run.status === 'WAITING_USER') {
           source?.close();
           setQuestion(run.question);
@@ -176,7 +182,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     return () => { alive = false; source?.close(); if (retry) clearTimeout(retry); };
   }, [tracked, epoch, queryClient, setError, setIsLoading]);
 
-  const begin = useCallback(async (message: string, mode: AgentMode) => {
+  const begin = useCallback(async (message: string, mode: AgentMode, modelId?: string, reasoningEffort?: ReasoningEffort) => {
     if (starting.current || useAppStore.getState().isLoading) return;
     starting.current = true;
     setIsLoading(true);
@@ -184,7 +190,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     const runId = crypto.randomUUID();
     remember({ workspaceId, runId });
     try {
-      const run = await startAgentRun(workspaceId, { run_id: runId, user_message: message, session_id: sessionId || undefined, permission_mode: mode });
+      const run = await startAgentRun(workspaceId, { run_id: runId, user_message: message, session_id: sessionId || undefined, permission_mode: mode, model_id: modelId, reasoning_effort: reasoningEffort });
       if (!current(workspaceId, sessionId)) return;
       const state = useAppStore.getState();
       state.addMessage({ id: `${runId}-user`, role: 'user', content: message, timestamp: new Date().toISOString() });
@@ -293,5 +299,5 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     }
   }, [tracked, setError]);
 
-  return { begin, answer, cancel, question, answerError, answerPending, streamText, unknown, tracked, runMode, check, recover };
+  return { begin, answer, cancel, question, answerError, answerPending, streamText, unknown, tracked, runMode, runModel, runEffort, check, recover };
 }

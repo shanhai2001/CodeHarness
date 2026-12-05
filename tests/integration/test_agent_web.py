@@ -3,6 +3,7 @@ import asyncio
 import sys
 import uuid
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -11,6 +12,7 @@ import pytest
 from codeharness.agent.model import ModelResponse
 from codeharness.api import server
 from codeharness.infrastructure.database import Database
+from codeharness.infrastructure.config import ModelChoice, ModelConfig
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
 from codeharness.infrastructure.repositories.durable_tool_execution import DurableToolExecutionRepository
 from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
@@ -55,6 +57,64 @@ class SlowProvider:
         self.started.set()
         yield "部分回复"
         await asyncio.Event().wait()
+
+
+class SelectableProvider:
+    def __init__(self, calls, model="model-a", effort=None, omit_temperature=False):
+        self.calls, self.model, self.effort, self.omit_temperature = calls, model, effort, omit_temperature
+
+    def with_options(self, model, effort, omit_temperature=False):
+        return SelectableProvider(self.calls, model, effort, omit_temperature)
+
+    async def stream_response(self, messages, tools=None, **kwargs):
+        self.calls.append((self.model, self.effort, self.omit_temperature))
+        if not any(message.role == "tool" for message in messages):
+            yield ModelResponse(content=None, tool_calls=[{"id": "q", "type": "function", "function": {"name": "ask_user", "arguments": '{"question":"Choose"}'}}], usage=None, finish_reason="tool_calls")
+        else:
+            yield "Done"
+            yield ModelResponse(content="Done", tool_calls=None, usage=None, finish_reason="stop")
+
+
+@pytest.mark.asyncio
+async def test_selected_model_and_effort_survive_question_resume(tmp_path):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    calls = []
+    provider = SelectableProvider(calls)
+    config = ModelConfig(model="model-a", api_key="test", choices=[
+        ModelChoice(id="model-a"), ModelChoice(id="model-b", reasoning_efforts=["low", "high"]),
+    ])
+    try:
+        with patch.object(server, "database", db), patch.object(server, "model_provider", provider), patch.object(server, "app_config", SimpleNamespace(model=config)):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
+                options = (await client.get("/api/model-options")).json()
+                assert options == {"default_model": "model-a", "models": [{"id": "model-a", "reasoning_efforts": []}, {"id": "model-b", "reasoning_efforts": ["low", "high"]}]}
+                payload = {"run_id": str(uuid.uuid4()), "user_message": "go", "model_id": "model-b", "reasoning_effort": "high"}
+                assert (await client.post("/api/workspaces/-/agent-runs", json={**payload, "model_id": "unknown"})).status_code == 400
+                assert (await client.post("/api/workspaces/-/agent-runs", json={**payload, "reasoning_effort": "medium"})).status_code == 400
+                response = await client.post("/api/workspaces/-/agent-runs", json=payload)
+                assert response.status_code == 200, response.text
+                base = f"/api/workspaces/-/agent-runs/{payload['run_id']}"
+                for _ in range(200):
+                    state = (await client.get(base)).json()
+                    if state["status"] == "WAITING_USER": break
+                    await asyncio.sleep(.01)
+                assert state["status"] == "WAITING_USER"
+                assert (state["model_id"], state["reasoning_effort"]) == ("model-b", "high")
+                # Existing request IDs remain queryable even if the model is removed from new-run choices.
+                config.choices = [ModelChoice(id="model-a")]
+                duplicate = await client.post("/api/workspaces/-/agent-runs", json=payload)
+                assert duplicate.status_code == 200
+                assert duplicate.json()["run_id"] == payload["run_id"]
+                assert (await client.post(base + "/answer", json={"answer": "A"})).status_code == 200
+                for _ in range(200):
+                    state = (await client.get(base)).json()
+                    if state["status"] == "COMPLETED": break
+                    await asyncio.sleep(.01)
+                assert state["status"] == "COMPLETED", state
+                assert calls == [("model-b", "high", True), ("model-b", "high", True)]
+    finally:
+        await db.close()
 
 
 @pytest.mark.asyncio
