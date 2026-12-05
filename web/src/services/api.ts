@@ -42,7 +42,17 @@ export async function createWorkspace(data: CreateWorkspaceRequest): Promise<Wor
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === 'string' ? body.detail : '无法创建工作空间');
+    if (typeof body?.detail === 'string') throw new Error(body.detail);
+    if (Array.isArray(body?.detail)) {
+      const details = body.detail.map((item: { loc?: unknown; msg?: unknown; type?: unknown }) => {
+        const field = Array.isArray(item.loc) ? item.loc[item.loc.length - 1] : '';
+        if (field === 'name' && item.type === 'string_too_short') return '名称不能为空：请填写名称，或重启后端以使用默认文件夹名称。';
+        const message = typeof item.msg === 'string' ? item.msg : '输入无效';
+        return `${field === 'root_path' ? '根目录' : field === 'name' ? '名称' : '请求'}：${message}`;
+      });
+      if (details.length) throw new Error(details.join('；'));
+    }
+    throw new Error(`无法创建工作空间（HTTP ${response.status}）`);
   }
   return response.json();
 }
