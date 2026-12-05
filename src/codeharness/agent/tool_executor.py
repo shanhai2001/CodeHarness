@@ -86,7 +86,7 @@ class ToolExecutor:
         if not self.tool_registry.has_tool(tool_call.name):
             return AuthzDecision(action="deny", reason=f"Unknown tool: {tool_call.name}")
 
-        if tool_call.name in {"read_file", "list_files", "grep"}:
+        if tool_call.name in {"read_file", "list_files", "grep", "ask_user"}:
             return AuthzDecision(action="allow", reason="")
         if tool_call.name in {"write_file", "edit_file"}:
             if self.permission_mode in {PermissionMode.WORKSPACE_WRITE, PermissionMode.TRUSTED}:

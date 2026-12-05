@@ -23,6 +23,46 @@ from codeharness.workspace.filesystem import FileSystem
 from codeharness.workspace.tools import ToolRegistry
 from codeharness.workspace.tools import ToolCall, ToolResult
 from codeharness.agent.nodes import tool_node
+from codeharness.workspace.builtin_tools import AskUserTool
+
+
+def test_ask_user_validates_choice_answers():
+    tool = AskUserTool()
+    arguments = {"question": "Which?", "kind": "single_choice", "options": ["A", "B"]}
+    assert tool.execute(arguments, {"user_answer": "A"}).content == "A"
+    assert tool.execute(arguments, {"user_answer": "C"}).status == "error"
+    assert tool.execute(arguments, {}).status == "error"
+
+
+@pytest.mark.asyncio
+async def test_ask_user_interrupt_survives_checkpointer_reopen(tmp_path):
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from langgraph.types import Command
+    from langchain_core.messages import HumanMessage
+
+    provider = AsyncMock()
+    provider.generate.side_effect = [
+        ModelResponse(content=None, tool_calls=[{"id": "question-1", "type": "function", "function": {"name": "ask_user", "arguments": '{"question":"Which?","kind":"single_choice","options":["A","B"]}'}}], usage=None, finish_reason="tool_calls"),
+        ModelResponse(content="Done", tool_calls=None, usage=None, finish_reason="stop"),
+    ]
+    registry = ToolRegistry()
+    registry.register(AskUserTool())
+    builder = AgentGraphBuilder(provider, registry, ToolExecutor(registry), EventBus())
+    config = {"configurable": {"thread_id": "run-1"}}
+    state = {"messages": [HumanMessage(content="Hello")], "pending_tool_calls": [],
+             "iteration": 0, "max_iterations": 10, "workspace_id": "ws",
+             "session_id": "session", "run_id": "run-1", "total_tokens": 0, "error": None}
+    path = str(tmp_path / "checkpoints.sqlite")
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        graph = builder.build(checkpointer=saver)
+        paused = await graph.ainvoke(state, config)
+        assert paused["__interrupt__"][0].value["question"] == "Which?"
+        assert provider.generate.await_count == 1
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        graph = builder.build(checkpointer=saver)
+        completed = await graph.ainvoke(Command(resume="A"), config)
+        assert completed["messages"][-1].content == "Done"
+        assert any(getattr(m, "tool_call_id", None) == "question-1" and m.content == "A" for m in completed["messages"])
 
 
 @pytest.mark.asyncio

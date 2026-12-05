@@ -1,5 +1,6 @@
 """LangGraph nodes for agent execution."""
 from datetime import datetime
+from langgraph.types import interrupt
 
 from codeharness.agent.events import Event, EventBus, EventType
 from codeharness.agent.langchain_utils import (
@@ -10,7 +11,8 @@ from codeharness.agent.model import ModelMessage, ModelProvider
 from codeharness.agent.session_manager import ContextWindowManager
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutor
-from codeharness.agent.tool_parser import parse_tool_calls, tool_definition_to_openai
+from codeharness.agent.tool_parser import parse_tool_calls, tool_definition_to_openai, validate_tool_arguments
+from codeharness.workspace.tools import ToolDefinition
 from codeharness.workspace.tools import ToolRegistry
 
 
@@ -132,11 +134,23 @@ async def tool_node(
             )
         )
 
+        context = {"run_id": state["run_id"], "session_id": state["session_id"]}
+        if tool_call.name == "ask_user" and tool_executor.authorize(tool_call, state["workspace_id"]).action == "allow":
+            tool = tool_executor.tool_registry.get("ask_user")
+            try:
+                question = validate_tool_arguments(ToolDefinition(tool.name, tool.description, tool.parameters), tool_call.arguments)
+                if question["kind"] != "text" and not question["options"]:
+                    raise ValueError("Choice questions require options")
+            except (ValueError, TypeError):
+                question = None
+            if question is not None:
+                context["user_answer"] = interrupt({"tool_call_id": tool_call.id, **question})
+
         # Execute tool
         result = await tool_executor.execute(
             tool_call,
             workspace_id=state["workspace_id"],
-            context={"run_id": state["run_id"], "session_id": state["session_id"]},
+            context=context,
         )
 
         # Create tool result message

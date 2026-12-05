@@ -36,7 +36,7 @@ class AgentGraphBuilder:
         self.tool_executor = tool_executor
         self.event_bus = event_bus
 
-    def build(self, checkpoint_path: str | None = None):
+    def build(self, checkpoint_path: str | None = None, checkpointer=None):
         """
         Build the agent StateGraph.
 
@@ -92,7 +92,6 @@ class AgentGraphBuilder:
         )
 
         # Compile with checkpointer
-        checkpointer = None
         if checkpoint_path:
             checkpointer = AsyncSqliteSaver.from_conn_string(checkpoint_path)
 
