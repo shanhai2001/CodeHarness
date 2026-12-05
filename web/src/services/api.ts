@@ -12,14 +12,18 @@ const API_BASE = '/api';
 
 async function agentRequest<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60000);
   try {
-    response = await fetch(url, init);
+    response = await fetch(url, { ...init, signal: controller.signal });
   } catch {
     throw new ApiError('网络连接失败，无法确认操作状态。请检查运行状态。', undefined, true);
+  } finally {
+    clearTimeout(timeout);
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new ApiError(typeof body?.detail === 'string' ? body.detail : '请求失败', response.status, response.status >= 500);
+    throw new ApiError(typeof body?.detail === 'string' ? body.detail : '请求失败', response.status, response.status === 408 || response.status >= 500);
   }
   return response.json();
 }
@@ -46,6 +50,10 @@ export function answerAgentQuestion(workspaceId: string, runId: string, answer: 
 
 export function cancelAgentRun(workspaceId: string, runId: string) {
   return agentRequest<{status: string}>(`${API_BASE}/workspaces/${workspaceId}/agent-runs/${runId}/cancel`, { method: 'POST' });
+}
+
+export function recoverAgentRun(workspaceId: string, runId: string) {
+  return agentRequest<{status: string}>(`${API_BASE}/workspaces/${workspaceId}/agent-runs/${runId}/recover`, { method: 'POST' });
 }
 
 // Custom error class to distinguish definitive rejections from unknown state

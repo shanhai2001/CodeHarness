@@ -1,5 +1,6 @@
 """LangGraph nodes for agent execution."""
 from datetime import datetime
+from contextlib import aclosing
 from langgraph.types import interrupt
 
 from codeharness.agent.events import Event, EventBus, EventType
@@ -57,11 +58,12 @@ async def model_node(
     # Call model
     if stream_model:
         response = None
-        async for item in model_provider.stream_response(messages=model_messages, tools=openai_tools or None):
-            if isinstance(item, str):
-                event_bus.publish(Event(type=EventType.MODEL_STREAM_CHUNK, timestamp=datetime.utcnow(), data={"run_id": state["run_id"], "text": item}))
-            elif isinstance(item, ModelResponse):
-                response = item
+        async with aclosing(model_provider.stream_response(messages=model_messages, tools=openai_tools or None)) as stream:
+            async for item in stream:
+                if isinstance(item, str):
+                    event_bus.publish(Event(type=EventType.MODEL_STREAM_CHUNK, timestamp=datetime.utcnow(), data={"run_id": state["run_id"], "text": item}))
+                elif isinstance(item, ModelResponse):
+                    response = item
         if response is None:
             raise ValueError("Model stream ended without a complete response")
     else:

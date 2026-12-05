@@ -32,19 +32,26 @@ class AgentRunRepository:
         await self._session.commit()
         return result.rowcount == 1
 
-    async def claim_answer(self, run_id: str, answer) -> bool:
+    async def claim_answer(self, run_id: str, answer, tool_call_id: str) -> bool:
         result = await self._session.execute(
             update(RunTable).where(RunTable.id == run_id, RunTable.status == RunStatus.WAITING_USER.value)
             .values(status=RunStatus.RUNNING.value, updated_at=datetime.utcnow())
         )
         if result.rowcount == 1:
             saved = await self._session.execute(update(AgentRunTable).where(AgentRunTable.run_id == run_id)
-                                                .values(resume_answer=json.dumps(answer, ensure_ascii=False)))
+                                                .values(resume_answer=json.dumps(answer, ensure_ascii=False),
+                                                        resume_tool_call_id=tool_call_id))
             if saved.rowcount != 1:
                 await self._session.rollback()
                 return False
         await self._session.commit()
         return result.rowcount == 1
+
+    async def saved_answer(self, run_id: str) -> tuple[str | None, object | None]:
+        row = await self._session.get(AgentRunTable, run_id)
+        if not row or row.resume_answer is None:
+            return None, None
+        return row.resume_tool_call_id, json.loads(row.resume_answer)
 
     async def append_events(self, run_id: str, events: list[tuple[str, dict]]) -> None:
         if not events:

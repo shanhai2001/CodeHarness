@@ -253,7 +253,7 @@ class AgentServiceV2:
             elif isinstance(e, ValueError) and str(e) == "Estimated context exceeds the token budget; no messages were discarded":
                 error_message = str(e)
             else:
-                error_message = "Agent execution failed; check the configuration and connection."
+                error_message = "执行中断，状态未知；请检查运行记录后再操作。"
             await self.run_repo.update_result(
                 run.id, status=RunStatus.FAILED, error=error_message
             )
@@ -342,11 +342,18 @@ class AgentServiceV2:
         run = await self.run_repo.get(run_id)
         if not run or run.status != RunStatus.WAITING_USER:
             raise ValueError("Run is not waiting for an answer")
+        question = await self.checkpoint_question(run_id)
+        if question is None:
+            raise ValueError("Waiting checkpoint is missing or ambiguous")
+        return question
+
+    async def checkpoint_question(self, run_id: str) -> dict | None:
+        """Inspect a checkpoint without changing or replaying execution."""
         async with self._open_graph() as graph:
             snapshot = await graph.aget_state({"configurable": {"thread_id": run_id}})
         interruptions = [item for task in snapshot.tasks for item in task.interrupts]
-        if len(interruptions) != 1:
-            raise ValueError("Waiting checkpoint is missing or ambiguous")
+        if len(interruptions) != 1 or snapshot.values.get("run_id") != run_id:
+            return None
         return interruptions[0].value
 
     async def resume_claimed(self, run_id: str, answer: Any) -> ExecutionResult:

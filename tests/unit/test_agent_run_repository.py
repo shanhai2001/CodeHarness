@@ -1,5 +1,6 @@
 """Agent run metadata and stream event persistence."""
 import asyncio
+import sqlite3
 from datetime import datetime
 
 import pytest
@@ -38,3 +39,18 @@ async def test_mode_and_events_survive_independent_sessions(tmp_path):
             assert not await repo.claim_new("r")
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_existing_agent_runs_gain_answer_identity_column(tmp_path):
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE agent_runs (run_id TEXT PRIMARY KEY, permission_mode TEXT NOT NULL, resume_answer TEXT)")
+        connection.execute("INSERT INTO agent_runs VALUES ('old', 'read-only', NULL)")
+    db = Database(path)
+    await db.initialize()
+    await db.close()
+    with sqlite3.connect(path) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(agent_runs)")}
+        assert "resume_tool_call_id" in columns
+        assert connection.execute("SELECT permission_mode FROM agent_runs WHERE run_id='old'").fetchone()[0] == "read-only"

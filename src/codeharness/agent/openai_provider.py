@@ -1,6 +1,6 @@
 """OpenAI model provider implementation."""
 import json
-from typing import AsyncIterator
+from typing import AsyncGenerator, AsyncIterator
 
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
@@ -22,7 +22,8 @@ class OpenAIProvider:
             base_url: Base URL for API
             model: Model name
         """
-        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        # Network failures can leave request state unknown; do not replay automatically.
+        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0)
         self.model = model
 
     async def generate(
@@ -123,7 +124,7 @@ class OpenAIProvider:
     async def stream_response(
         self, messages: list[ModelMessage], tools: list[dict] | None = None,
         temperature: float = 0.7, max_tokens: int | None = None,
-    ) -> AsyncIterator[str | ModelResponse]:
+    ) -> AsyncGenerator[str | ModelResponse, None]:
         """Yield text deltas, then the complete response including tool calls.
 
         An interrupted stream raises; incomplete tool calls are never returned for execution.
@@ -139,25 +140,30 @@ class OpenAIProvider:
         text_parts: list[str] = []
         calls: dict[int, dict] = {}
         finish_reason = None
-        async for chunk in stream:
-            if not chunk.choices:
-                continue
-            choice = chunk.choices[0]
-            delta = choice.delta
-            if delta.content:
-                text_parts.append(delta.content)
-                yield delta.content
-            for part in delta.tool_calls or []:
-                call = calls.setdefault(part.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
-                if part.id:
-                    call["id"] += part.id
-                if part.type:
-                    call["type"] = part.type
-                if part.function:
-                    call["function"]["name"] += part.function.name or ""
-                    call["function"]["arguments"] += part.function.arguments or ""
-            if choice.finish_reason:
-                finish_reason = choice.finish_reason
+        try:
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                delta = choice.delta
+                if delta.content:
+                    text_parts.append(delta.content)
+                    yield delta.content
+                for part in delta.tool_calls or []:
+                    call = calls.setdefault(part.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    if part.id:
+                        call["id"] += part.id
+                    if part.type:
+                        call["type"] = part.type
+                    if part.function:
+                        call["function"]["name"] += part.function.name or ""
+                        call["function"]["arguments"] += part.function.arguments or ""
+                if choice.finish_reason:
+                    finish_reason = choice.finish_reason
+        finally:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                await close()
         if finish_reason not in {"stop", "tool_calls"}:
             raise ValueError("Model stream ended without a complete response")
         if any(not c["id"] or not c["function"]["name"] for c in calls.values()):

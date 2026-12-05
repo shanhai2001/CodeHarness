@@ -1,6 +1,8 @@
 """Agent web runs: persisted questions, stream replay and backend permissions."""
 import asyncio
+import sys
 import uuid
+from datetime import datetime
 from unittest.mock import patch
 
 import httpx
@@ -9,6 +11,10 @@ import pytest
 from codeharness.agent.model import ModelResponse
 from codeharness.api import server
 from codeharness.infrastructure.database import Database
+from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
+from codeharness.infrastructure.repositories.durable_tool_execution import DurableToolExecutionRepository
+from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
+from codeharness.infrastructure.repositories import RunRepository, SessionRepository
 
 
 class QuestionThenWrite:
@@ -117,6 +123,125 @@ async def test_cancel_stops_in_flight_generation(tmp_path):
                 assert (await client.get(base)).json()["status"] == "CANCELLED"
                 await asyncio.sleep(.05)
                 assert (await client.get(base)).json()["status"] == "CANCELLED"
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unknown_tool", [False, True])
+async def test_recover_committed_answer_without_replaying_unknown_tool(tmp_path, unknown_tool):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    provider = QuestionThenWrite()
+    try:
+        with patch.object(server, "database", db), patch.object(server, "model_provider", provider):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
+                run_id = str(uuid.uuid4())
+                base = f"/api/workspaces/-/agent-runs/{run_id}"
+                assert (await client.post("/api/workspaces/-/agent-runs", json={"run_id": run_id, "user_message": "go"})).status_code == 200
+                for _ in range(200):
+                    state = (await client.get(base)).json()
+                    if state["status"] == "WAITING_USER":
+                        break
+                    await asyncio.sleep(.01)
+                assert state["status"] == "WAITING_USER"
+                # Wait for the old worker to flush events and release its process lock.
+                await asyncio.sleep(.1)
+                # Commit the answer in a separate process, then terminate it before dispatch.
+                script = '''import asyncio, os, sys
+from pathlib import Path
+from codeharness.infrastructure.database import Database
+from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
+async def main():
+    db = Database(Path(sys.argv[1]))
+    await db.initialize()
+    async with db.get_session() as session:
+        assert await AgentRunRepository(session).claim_answer(sys.argv[2], "A", "q")
+    os._exit(73)
+asyncio.run(main())'''
+                process = await asyncio.create_subprocess_exec(sys.executable, "-c", script, str(tmp_path / "app.db"), run_id)
+                assert await process.wait() == 73
+                if unknown_tool:
+                    await DurableToolExecutionRepository(db).try_claim(run_id, "q", "ask_user", "unknown-hash")
+                response = await client.post(base + "/recover")
+                if unknown_tool:
+                    assert response.status_code == 409
+                    assert "状态未知" in response.json()["detail"]
+                    assert provider.calls == 1
+                    assert (await client.get(base)).json()["status"] == "RUNNING"
+                else:
+                    assert response.status_code == 200, response.text
+                    for _ in range(200):
+                        state = (await client.get(base)).json()
+                        if state["status"] == "COMPLETED":
+                            break
+                        await asyncio.sleep(.01)
+                    assert state["status"] == "COMPLETED", state
+                    assert provider.calls == 3
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_recovery_and_cancel_refuse_a_run_locked_by_another_worker(tmp_path):
+    pytest.importorskip("fcntl")
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    run_id = str(uuid.uuid4())
+    now = datetime.now()
+    try:
+        async with db.get_session() as session:
+            await SessionRepository(session).create(Session(id="s", workspace_id=None, agent_id="default", thread_id="t", title="test", created_at=now, updated_at=now))
+            await RunRepository(session).create(Run(id=run_id, session_id="s", status=RunStatus.RUNNING, user_message="go", result=None, error=None, usage_total_tokens=None, created_at=now, updated_at=now))
+            await AgentRunRepository(session).create(run_id, PermissionMode.READ_ONLY)
+            await session.commit()
+        lock_dir = tmp_path / "run-locks"
+        lock_dir.mkdir()
+        script = '''import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("locked", flush=True)
+sys.stdin.buffer.read(1)
+os.close(fd)'''
+        process = await asyncio.create_subprocess_exec(sys.executable, "-c", script, str(lock_dir / f"{run_id}.lock"),
+                                                       stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        try:
+            assert await asyncio.wait_for(process.stdout.readline(), 2) == b"locked\n"
+            with patch.object(server, "database", db), patch.object(server, "model_provider", SlowProvider()):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
+                    base = f"/api/workspaces/-/agent-runs/{run_id}"
+                    assert (await client.post(base + "/recover")).status_code == 409
+                    assert (await client.post(base + "/cancel")).status_code == 409
+                    assert (await client.get(base)).json()["status"] == "RUNNING"
+        finally:
+            process.stdin.write(b"x")
+            await process.stdin.drain()
+            await process.wait()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_recovery_never_retries_an_unknown_model_call(tmp_path):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    provider = QuestionThenWrite()
+    now = datetime.now()
+    run_id = str(uuid.uuid4())
+    try:
+        async with db.get_session() as session:
+            await SessionRepository(session).create(Session(id="s", workspace_id=None, agent_id="default", thread_id="t", title="test", created_at=now, updated_at=now))
+            await RunRepository(session).create(Run(id=run_id, session_id="s", status=RunStatus.RUNNING, user_message="go", result=None, error=None, usage_total_tokens=None, created_at=now, updated_at=now))
+            await AgentRunRepository(session).create(run_id, PermissionMode.READ_ONLY)
+            await session.commit()
+        with patch.object(server, "database", db), patch.object(server, "model_provider", provider):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
+                base = f"/api/workspaces/-/agent-runs/{run_id}"
+                assert (await client.get(base)).json()["execution_state"] == "unknown"
+                response = await client.post(base + "/recover")
+                assert response.status_code == 409
+                assert "状态未知" in response.json()["detail"]
+                assert provider.calls == 0
     finally:
         await db.close()
 

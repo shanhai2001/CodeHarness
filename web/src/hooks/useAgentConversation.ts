@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../store';
-import { ApiError, answerAgentQuestion, cancelAgentRun, getActiveAgentRun, getAgentRun, getSessionMessages, getWorkspace, startAgentRun } from '../services/api';
+import { ApiError, answerAgentQuestion, cancelAgentRun, getActiveAgentRun, getAgentRun, getSessionMessages, getWorkspace, recoverAgentRun, startAgentRun } from '../services/api';
 import type { AgentMode, AgentQuestion } from '../types';
 
 type Tracked = { workspaceId: string; sessionId: string; runId: string };
@@ -279,5 +279,19 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     }
   }, [tracked, workspaceId, sessionId, setError, setIsLoading]);
 
-  return { begin, answer, cancel, question, answerError, answerPending, streamText, unknown, tracked, runMode, check };
+  const recover = useCallback(async () => {
+    if (!tracked) return;
+    try {
+      await recoverAgentRun(tracked.workspaceId, tracked.runId);
+      if (current(tracked.workspaceId, tracked.sessionId)) {
+        setError(null);
+        setUnknown(false);
+        setEpoch((n) => n + 1);
+      }
+    } catch (error) {
+      if (current(tracked.workspaceId, tracked.sessionId)) setError(error instanceof Error ? error.message : '无法安全恢复');
+    }
+  }, [tracked, setError]);
+
+  return { begin, answer, cancel, question, answerError, answerPending, streamText, unknown, tracked, runMode, check, recover };
 }

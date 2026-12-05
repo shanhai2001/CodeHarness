@@ -45,7 +45,7 @@ describe('RequestRecovery', () => {
       isError: false,
       error: null,
       refetch: vi.fn(),
-    } as any);
+    } as unknown as ReturnType<typeof useApi.useRun>);
 
     renderComponent();
     expect(screen.getByText('正在检查请求状态…')).toBeInTheDocument();
@@ -66,7 +66,7 @@ describe('RequestRecovery', () => {
       isError: false,
       error: null,
       refetch: vi.fn(),
-    } as any);
+    } as unknown as ReturnType<typeof useApi.useRun>);
 
     renderComponent();
 
@@ -91,7 +91,7 @@ describe('RequestRecovery', () => {
       isError: false,
       error: null,
       refetch: vi.fn(),
-    } as any);
+    } as unknown as ReturnType<typeof useApi.useRun>);
 
     renderComponent();
 
@@ -115,7 +115,7 @@ describe('RequestRecovery', () => {
       isError: false,
       error: null,
       refetch: vi.fn(),
-    } as any);
+    } as unknown as ReturnType<typeof useApi.useRun>);
 
     renderComponent();
     expect(screen.getByText('请求仍在处理中')).toBeInTheDocument();
@@ -127,7 +127,7 @@ describe('RequestRecovery', () => {
       isError: true,
       error: new Error('Network error'),
       refetch: vi.fn(),
-    } as any);
+    } as unknown as ReturnType<typeof useApi.useRun>);
 
     renderComponent();
     expect(screen.getByText('请求处理失败')).toBeInTheDocument();
@@ -150,7 +150,7 @@ describe('RequestRecovery', () => {
       isError: false,
       error: null,
       refetch: vi.fn(),
-    } as any);
+    } as unknown as ReturnType<typeof useApi.useRun>);
 
     renderComponent();
 

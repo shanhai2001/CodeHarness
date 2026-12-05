@@ -33,6 +33,13 @@ class Database:
         # Existing SQLite databases need the session workspace constraint relaxed.
         if self.db_path.exists():
             with sqlite3.connect(self.db_path) as db:
+                agent_columns = db.execute("PRAGMA table_info(agent_runs)").fetchall()
+                if agent_columns and not any(c[1] == "resume_tool_call_id" for c in agent_columns):
+                    db.execute("BEGIN IMMEDIATE")
+                    agent_columns = db.execute("PRAGMA table_info(agent_runs)").fetchall()
+                    if not any(c[1] == "resume_tool_call_id" for c in agent_columns):
+                        db.execute("ALTER TABLE agent_runs ADD COLUMN resume_tool_call_id VARCHAR")
+                    db.commit()
                 columns = db.execute("PRAGMA table_info(sessions)").fetchall()
                 if any(c[1] == "workspace_id" and c[3] for c in columns):
                     db.execute("PRAGMA foreign_keys=OFF")

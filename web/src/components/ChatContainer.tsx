@@ -216,6 +216,7 @@ export default function ChatContainer() {
               agent.question ? <span role="status" className="text-sm">等待回答</span> : <RunStatus status="running" />}
             <div className="flex items-center gap-2">
               {agent.unknown && <button type="button" onClick={agent.check} className="text-sm underline">检查状态</button>}
+              {agent.unknown && agent.tracked && <button type="button" onClick={agent.recover} className="text-sm underline">尝试安全恢复</button>}
               {agent.tracked && <button type="button" onClick={agent.cancel} className="flex items-center gap-2 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 rounded-lg" aria-label="停止生成"><StopCircle size={16} />停止生成</button>}
             </div>
           </div>

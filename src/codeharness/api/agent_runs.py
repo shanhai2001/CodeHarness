@@ -2,10 +2,17 @@
 import asyncio
 import json
 import logging
+import os
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Literal
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -20,7 +27,7 @@ from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Se
 from codeharness.infrastructure.repositories import RunRepository, SessionRepository, WorkspaceRepository
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
 from codeharness.infrastructure.repositories.durable_tool_execution import DurableToolExecutionRepository
-from codeharness.infrastructure.tables import AgentRunTable, RunTable, SessionTable
+from codeharness.infrastructure.tables import AgentRunTable, RunTable, SessionTable, ToolExecutionTable
 from codeharness.workspace.builtin_tools import AskUserTool, create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
 from codeharness.workspace.tools import ToolRegistry
@@ -42,6 +49,23 @@ class AnswerQuestion(BaseModel):
 def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRouter:
     router = APIRouter()
     tasks: dict[str, asyncio.Task] = {}
+
+    def acquire_run_lock(db: Database, run_id: str) -> int | None:
+        lock_dir = db.db_path.parent / "run-locks"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_dir / f"{run_id}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if fcntl:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except (BlockingIOError, OSError):
+            os.close(fd)
+            return None
+        return fd
 
     def require_ready():
         db, provider = get_database(), get_provider()
@@ -137,11 +161,23 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
                 await writer
             except Exception:
                 logger.error("Failed to persist agent events for run %s", run_id)
-            if tasks.get(run_id) is asyncio.current_task():
+    def launch(db, provider, run_id, workspace_id, answer=None, lock_fd=None):
+        if lock_fd is None:
+            lock_fd = acquire_run_lock(db, run_id)
+        if lock_fd is None:
+            return False
+        try:
+            task = asyncio.create_task(work(db, provider, run_id, workspace_id, answer))
+        except BaseException:
+            os.close(lock_fd)
+            raise
+        tasks[run_id] = task
+        def finished(done):
+            os.close(lock_fd)
+            if tasks.get(run_id) is done:
                 tasks.pop(run_id, None)
-
-    def launch(db, provider, run_id, workspace_id, answer=None):
-        tasks[run_id] = asyncio.create_task(work(db, provider, run_id, workspace_id, answer))
+        task.add_done_callback(finished)
+        return True
 
     @router.post("/api/workspaces/{workspace_id}/agent-runs")
     async def start(workspace_id: str, request: StartAgentRun):
@@ -245,10 +281,71 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
             valid = AskUserTool().execute(question, {"user_answer": request.answer})
             if valid.status != "success":
                 raise HTTPException(status_code=422, detail=valid.error)
-            if not await AgentRunRepository(session).claim_answer(run_id, request.answer):
+            lock_fd = acquire_run_lock(db, run_id)
+            if lock_fd is None:
+                raise HTTPException(status_code=409, detail="任务仍在其他进程中运行")
+            try:
+                claimed = await AgentRunRepository(session).claim_answer(run_id, request.answer, question["tool_call_id"])
+            except BaseException:
+                os.close(lock_fd)
+                raise
+            if not claimed:
+                os.close(lock_fd)
                 raise HTTPException(status_code=409, detail="Run was already resumed")
-        launch(db, provider, run_id, workspace_id, request.answer)
+        launch(db, provider, run_id, workspace_id, request.answer, lock_fd)
         return {"status": "RUNNING"}
+
+    @router.post("/api/workspaces/{workspace_id}/agent-runs/{run_id}/recover")
+    async def recover(workspace_id: str, run_id: str):
+        """Recover only a persisted question or a committed answer at that question."""
+        db, provider = require_ready()
+        workspace_id = None if workspace_id == "-" else workspace_id
+        run, _, mode = await owned_run(db, workspace_id, run_id)
+        if run.status not in (RunStatus.CREATED, RunStatus.RUNNING, RunStatus.WAITING_USER):
+            raise HTTPException(status_code=409, detail="任务已结束")
+        lock_fd = acquire_run_lock(db, run_id)
+        if lock_fd is None:
+            raise HTTPException(status_code=409, detail="任务仍在其他进程中运行")
+        handed_off = False
+        try:
+            async with db.get_session() as session:
+                run = await RunRepository(session).get(run_id)
+                if not run or run.status not in (RunStatus.CREATED, RunStatus.RUNNING, RunStatus.WAITING_USER):
+                    raise HTTPException(status_code=409, detail="任务状态已改变")
+                if run.status == RunStatus.WAITING_USER:
+                    return {"status": "WAITING_USER"}
+                if run.status == RunStatus.CREATED:
+                    if not await AgentRunRepository(session).claim_new(run_id):
+                        raise HTTPException(status_code=409, detail="任务状态已改变")
+                    handed_off = launch(db, provider, run_id, workspace_id, lock_fd=lock_fd)
+                    return {"status": "RUNNING"}
+                service = await service_for(db, provider, session, workspace_id, mode, EventBus())
+                question = await service.checkpoint_question(run_id)
+                if question is None:
+                    raise HTTPException(status_code=409, detail="执行状态未知，无法安全恢复；请检查记录后决定是否取消")
+                saved_call_id, saved_answer = await AgentRunRepository(session).saved_answer(run_id)
+                if saved_answer is not None and saved_call_id is None:
+                    raise HTTPException(status_code=409, detail="回答记录缺少关联标识，无法安全恢复")
+                if saved_call_id == question.get("tool_call_id") and saved_answer is not None:
+                    execution = await session.scalar(select(ToolExecutionTable).where(
+                        ToolExecutionTable.run_id == run_id,
+                        ToolExecutionTable.tool_call_id == saved_call_id,
+                    ))
+                    if execution and execution.status not in ("SUCCEEDED", "FAILED"):
+                        raise HTTPException(status_code=409, detail="工具执行状态未知，无法安全重试")
+                    if AskUserTool().execute(question, {"user_answer": saved_answer}).status != "success":
+                        raise HTTPException(status_code=409, detail="已保存的回答无效，无法安全恢复")
+                    handed_off = launch(db, provider, run_id, workspace_id, saved_answer, lock_fd)
+                    return {"status": "RUNNING"}
+                changed = await session.execute(update(RunTable).where(RunTable.id == run_id, RunTable.status == "RUNNING")
+                                                .values(status="WAITING_USER", updated_at=datetime.utcnow()))
+                await session.commit()
+                if changed.rowcount != 1:
+                    raise HTTPException(status_code=409, detail="任务状态已改变")
+                return {"status": "WAITING_USER"}
+        finally:
+            if not handed_off:
+                os.close(lock_fd)
 
     @router.get("/api/workspaces/{workspace_id}/agent-runs/{run_id}/events")
     async def events(workspace_id: str, run_id: str, request: Request, after: int = Query(0, ge=0)):
@@ -262,6 +359,7 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
 
         async def stream():
             nonlocal cursor
+            heartbeat = asyncio.get_running_loop().time()
             while not await request.is_disconnected():
                 async with db.get_session() as session:
                     batch = await AgentRunRepository(session).events_after(run_id, cursor)
@@ -275,6 +373,10 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
                 if run and run.status in (RunStatus.RUNNING, RunStatus.CREATED) and run_id not in tasks:
                     yield f'data: {json.dumps({"type": "snapshot", "data": {"status": run.status.value, "execution_state": "unknown"}})}\n\n'
                     return
+                now = asyncio.get_running_loop().time()
+                if now - heartbeat >= 15:
+                    yield ": keep-alive\n\n"
+                    heartbeat = now
                 await asyncio.sleep(0.2)
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -286,6 +388,11 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
         if run.status not in (RunStatus.CREATED, RunStatus.RUNNING, RunStatus.WAITING_USER):
             raise HTTPException(status_code=409, detail="Run is already finished")
         task = tasks.get(run_id)
+        lock_fd = None
+        if task is None:
+            lock_fd = acquire_run_lock(db, run_id)
+            if lock_fd is None:
+                raise HTTPException(status_code=409, detail="任务仍在其他进程中运行，无法确认已停止")
         if task is not None:
             task.cancel()
             try:
@@ -294,11 +401,15 @@ def make_agent_router(get_database: Callable, get_provider: Callable) -> APIRout
                 pass
             if tasks.get(run_id) is task:
                 tasks.pop(run_id, None)
-        async with db.get_session() as session:
-            changed = await session.execute(update(RunTable).where(RunTable.id == run_id,
-                RunTable.status.in_(["CREATED", "RUNNING", "WAITING_USER"]))
-                .values(status="CANCELLED", error="Cancelled by user", updated_at=datetime.utcnow()))
-            await session.commit()
+        try:
+            async with db.get_session() as session:
+                changed = await session.execute(update(RunTable).where(RunTable.id == run_id,
+                    RunTable.status.in_(["CREATED", "RUNNING", "WAITING_USER"]))
+                    .values(status="CANCELLED", error="Cancelled by user", updated_at=datetime.utcnow()))
+                await session.commit()
+        finally:
+            if lock_fd is not None:
+                os.close(lock_fd)
         if changed.rowcount != 1:
             raise HTTPException(status_code=409, detail="Run is already finished")
         return {"status": "CANCELLED"}

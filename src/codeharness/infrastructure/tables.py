@@ -101,6 +101,7 @@ class AgentRunTable(Base):
     run_id: Mapped[str] = mapped_column(String, ForeignKey("runs.id"), primary_key=True)
     permission_mode: Mapped[str] = mapped_column(String, nullable=False)
     resume_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resume_tool_call_id: Mapped[str | None] = mapped_column(String, nullable=True)
     __table_args__ = (CheckConstraint("permission_mode IN ('read-only', 'workspace-write')", name="check_agent_run_mode"),)
 
 
