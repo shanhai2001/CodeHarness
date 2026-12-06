@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown, StopCircle, ChevronDown } from 'lucide-react';
+import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown, ChevronDown } from 'lucide-react';
 import { useAppStore } from '../store';
 import { useSessionMessages } from '../hooks/useApi';
 import { useAgentConversation } from '../hooks/useAgentConversation';
@@ -246,7 +246,6 @@ export default function ChatContainer() {
             <div className="flex items-center gap-2">
               {agent.unknown && <button type="button" onClick={agent.check} className="text-sm underline">检查状态</button>}
               {agent.unknown && agent.tracked && <button type="button" onClick={agent.recover} className="text-sm underline">尝试安全恢复</button>}
-              {agent.tracked && <button type="button" onClick={agent.cancel} className="flex items-center gap-2 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 rounded-lg" aria-label="停止生成"><StopCircle size={16} />停止生成</button>}
             </div>
           </div>
         </div>
@@ -369,14 +368,27 @@ export default function ChatContainer() {
           {SpeechRecognition && <button type="button" onClick={toggleDictation} disabled={isLoading} aria-label={isListening ? '停止语音输入' : '语音输入'} title={isListening ? '停止语音输入' : '语音输入（使用浏览器语音识别）'} className="p-2 rounded-full hover:bg-[#f1f1f1] disabled:opacity-40">
             {isListening ? <Square size={20} /> : <Mic size={20} />}
           </button>}
-          <button
-            type="submit"
-            disabled={isLoading || !input.trim()}
-            aria-label="Send message"
-            className="w-9 h-9 shrink-0 rounded-full bg-[#171717] text-white flex items-center justify-center disabled:bg-[#d7d7d7] disabled:cursor-not-allowed"
-          >
-            <ArrowUp size={20} />
-          </button>
+          {isLoading ? (
+            <button
+              type="button"
+              onClick={agent.cancel}
+              disabled={!agent.tracked}
+              aria-label="停止生成"
+              title={agent.tracked ? '停止生成' : '等待运行启动'}
+              className="w-9 h-9 shrink-0 rounded-full bg-[#171717] text-white flex items-center justify-center disabled:bg-[#d7d7d7] disabled:cursor-not-allowed"
+            >
+              <Square size={14} fill="currentColor" aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim()}
+              aria-label="发送消息"
+              className="w-9 h-9 shrink-0 rounded-full bg-[#171717] text-white flex items-center justify-center disabled:bg-[#d7d7d7] disabled:cursor-not-allowed"
+            >
+              <ArrowUp size={20} aria-hidden="true" />
+            </button>
+          )}
           </div>
         </form>
         {emptyConversation && currentWorkspace && <div className="mt-6 space-y-1 text-[#8f8f8f]">
