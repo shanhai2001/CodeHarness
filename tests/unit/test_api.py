@@ -418,7 +418,7 @@ def test_service_config_defaults():
     config = ServiceConfig()
 
     assert config.host == "127.0.0.1"
-    assert config.port == 8080
+    assert config.port == 8888
     assert config.max_concurrent_runs == 1
 
 

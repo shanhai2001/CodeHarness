@@ -99,7 +99,7 @@ class ServiceConfig(BaseModel):
     """Service configuration."""
 
     host: str = "127.0.0.1"
-    port: int = 8080
+    port: int = 8888
     database_path: str = "~/.codeharness/app.db"
     max_concurrent_runs: int = 1
 

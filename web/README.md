@@ -127,7 +127,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:8080',
+        target: 'http://localhost:8888',
         changeOrigin: true,
       },
     },
@@ -135,7 +135,7 @@ export default defineConfig({
 });
 ```
 
-确保后端服务在 `http://localhost:8080` 运行。
+确保后端服务在 `http://localhost:8888` 运行。
 
 ## API 端点
 

@@ -127,6 +127,12 @@
 
 - **架构决策** - 写 ADR 到 `docs/V2/architecture/decisions.md`
 
+## 本地服务端口
+
+- 前端：`http://127.0.0.1:5173`，在 `web/` 执行 `npm run dev`。
+- 后端：`http://127.0.0.1:8888`，在项目根目录执行 `python -m uvicorn codeharness.api.server:app --host 127.0.0.1 --port 8888`。
+- 前端 `/api` 代理固定转发到后端 8888。端口占用时先确认现有进程，不要静默切换端口或停止无关服务。
+
 ## 技术基线（V0.1）
 
 ### 技术栈
