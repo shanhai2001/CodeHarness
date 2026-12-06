@@ -205,6 +205,34 @@ export interface MemoryJob {
   updated_at: string;
 }
 
+export interface MemoryMetrics {
+  memories: {
+    candidate: number;
+    verified: number;
+    deprecated: number;
+    accessed: number;
+    access_coverage: number | null;
+  };
+  context: {
+    snapshots: number;
+    tokens_before: number;
+    tokens_after: number;
+    tokens_saved: number;
+  };
+  extraction: {
+    pending: number;
+    processing: number;
+    completed: number;
+    failed: number;
+    average_latency_ms: number | null;
+  };
+  tasks: {
+    completed: number;
+    failed: number;
+    success_rate: number | null;
+  };
+}
+
 export interface CreateWorkspaceRequest {
   name: string;
   root_path: string;

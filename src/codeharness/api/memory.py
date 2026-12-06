@@ -17,6 +17,7 @@ from codeharness.context.runtime import (
 from codeharness.infrastructure.models import MemoryScope, MemoryStatus
 from codeharness.infrastructure.repositories import (
     MemoryJobRepository,
+    MemoryRepository,
     MemorySettingsRepository,
     ModelConfigurationRepository,
     ProviderRepository,
@@ -174,6 +175,16 @@ def make_memory_router(
                 limit=limit,
             )
         return {"memories": [_memory_dict(memory) for memory in memories]}
+
+    @router.get("/stats")
+    async def memory_stats(workspace_id: str):
+        async with database().get_session() as session:
+            await require_workspace(session, workspace_id)
+            settings = await MemorySettingsRepository(session).get()
+            return await MemoryRepository(session).metrics(
+                workspace_id=workspace_id,
+                user_scope_id=settings.user_scope_id,
+            )
 
     @router.post("")
     async def remember(request: MemoryCreate):

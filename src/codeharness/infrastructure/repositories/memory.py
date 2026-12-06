@@ -3,7 +3,7 @@ import json
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from codeharness.infrastructure.models import (
@@ -14,12 +14,15 @@ from codeharness.infrastructure.models import (
     MemoryScope,
     MemorySettings,
     MemoryStatus,
+    RunStatus,
 )
 from codeharness.infrastructure.tables import (
     ContextSnapshotTable,
     MemoryJobTable,
     MemorySettingsTable,
     MemoryTable,
+    RunTable,
+    SessionTable,
 )
 
 
@@ -39,6 +42,7 @@ def _memory_from_row(row: MemoryTable) -> Memory:
         workspace_id=row.workspace_id,
         session_id=row.session_id,
         scope=MemoryScope(row.scope),
+        scope_id=row.scope_id,
         type=row.type,
         content=row.content,
         source=row.source,
@@ -104,6 +108,7 @@ class MemoryRepository:
                 workspace_id=memory.workspace_id,
                 session_id=memory.session_id,
                 scope=memory.scope.value,
+                scope_id=memory.scope_id,
                 type=memory.type,
                 content=memory.content,
                 source=memory.source,
@@ -148,6 +153,33 @@ class MemoryRepository:
         )
         return _memory_from_row(row) if row else None
 
+    async def find_equivalent(
+        self,
+        *,
+        scope_id: str,
+        content: str,
+    ) -> Memory | None:
+        """Find an existing candidate or verified record with identical content."""
+        row = await self._session.scalar(
+            select(MemoryTable)
+            .where(
+                MemoryTable.scope_id == scope_id,
+                MemoryTable.content == content,
+                MemoryTable.status.in_(
+                    [
+                        MemoryStatus.CANDIDATE.value,
+                        MemoryStatus.VERIFIED.value,
+                    ]
+                ),
+            )
+            .order_by(
+                (MemoryTable.status == MemoryStatus.VERIFIED.value).desc(),
+                MemoryTable.updated_at.desc(),
+            )
+            .limit(1)
+        )
+        return _memory_from_row(row) if row else None
+
     async def list(
         self,
         workspace_id: str,
@@ -155,11 +187,28 @@ class MemoryRepository:
         scope: MemoryScope | None = None,
         status: MemoryStatus | None = None,
         session_id: str | None = None,
+        user_scope_id: str | None = None,
         limit: int = 200,
     ) -> list[Memory]:
-        statement = select(MemoryTable).where(MemoryTable.workspace_id == workspace_id)
+        statement = select(MemoryTable)
         if scope is not None:
             statement = statement.where(MemoryTable.scope == scope.value)
+            if scope is MemoryScope.PROJECT:
+                statement = statement.where(
+                    MemoryTable.workspace_id == workspace_id
+                )
+            else:
+                statement = statement.where(
+                    MemoryTable.scope_id
+                    == f"user:{user_scope_id or 'local'}"
+                )
+        else:
+            statement = statement.where(
+                or_(
+                    MemoryTable.workspace_id == workspace_id,
+                    MemoryTable.scope_id == f"user:{user_scope_id or 'local'}",
+                )
+            )
         if status is not None:
             statement = statement.where(MemoryTable.status == status.value)
         if session_id is not None:
@@ -216,6 +265,145 @@ class MemoryRepository:
             .where(MemoryTable.id == memory_id)
             .values(last_accessed_at=accessed_at)
         )
+
+    async def metrics(
+        self,
+        *,
+        workspace_id: str,
+        user_scope_id: str,
+    ) -> dict:
+        """Return workspace-scoped usage and recovery aggregates."""
+        memory_filter = or_(
+            MemoryTable.workspace_id == workspace_id,
+            MemoryTable.scope_id == f"user:{user_scope_id}",
+        )
+        memory_rows = (
+            await self._session.execute(
+                select(MemoryTable.status, func.count())
+                .where(memory_filter)
+                .group_by(MemoryTable.status)
+            )
+        ).all()
+        memory_counts = dict(memory_rows)
+        accessed = await self._session.scalar(
+            select(func.count())
+            .select_from(MemoryTable)
+            .where(
+                memory_filter,
+                MemoryTable.status == MemoryStatus.VERIFIED.value,
+                MemoryTable.last_accessed_at.is_not(None),
+            )
+        )
+
+        snapshot_join = ContextSnapshotTable.session_id == SessionTable.id
+        snapshots = (
+            await self._session.execute(
+                select(
+                    func.count(ContextSnapshotTable.id),
+                    func.coalesce(func.sum(ContextSnapshotTable.tokens_before), 0),
+                    func.coalesce(func.sum(ContextSnapshotTable.tokens_after), 0),
+                )
+                .select_from(ContextSnapshotTable)
+                .join(SessionTable, snapshot_join)
+                .where(SessionTable.workspace_id == workspace_id)
+            )
+        ).one()
+
+        job_join = MemoryJobTable.session_id == SessionTable.id
+        job_rows = (
+            await self._session.execute(
+                select(MemoryJobTable.status, func.count())
+                .select_from(MemoryJobTable)
+                .join(SessionTable, job_join)
+                .where(SessionTable.workspace_id == workspace_id)
+                .group_by(MemoryJobTable.status)
+            )
+        ).all()
+        job_counts = dict(job_rows)
+        average_extraction_ms = await self._session.scalar(
+            select(
+                func.avg(
+                    (
+                        func.julianday(MemoryJobTable.updated_at)
+                        - func.julianday(MemoryJobTable.created_at)
+                    )
+                    * 86400000.0
+                )
+            )
+            .select_from(MemoryJobTable)
+            .join(SessionTable, job_join)
+            .where(
+                SessionTable.workspace_id == workspace_id,
+                MemoryJobTable.status.in_(
+                    [
+                        "completed",
+                        "failed",
+                    ]
+                ),
+            )
+        )
+
+        run_rows = (
+            await self._session.execute(
+                select(RunTable.status, func.count())
+                .select_from(RunTable)
+                .join(SessionTable, RunTable.session_id == SessionTable.id)
+                .where(
+                    SessionTable.workspace_id == workspace_id,
+                    RunTable.status.in_(
+                        [
+                            RunStatus.COMPLETED.value,
+                            RunStatus.FAILED.value,
+                        ]
+                    ),
+                )
+                .group_by(RunTable.status)
+            )
+        ).all()
+        run_counts = dict(run_rows)
+        terminal_runs = sum(run_counts.values())
+        verified = int(memory_counts.get("verified", 0))
+        return {
+            "memories": {
+                "candidate": int(memory_counts.get("candidate", 0)),
+                "verified": verified,
+                "deprecated": int(memory_counts.get("deprecated", 0)),
+                "accessed": int(accessed or 0),
+                "access_coverage": (
+                    float(accessed or 0) / verified if verified else None
+                ),
+            },
+            "context": {
+                "snapshots": int(snapshots[0]),
+                "tokens_before": int(snapshots[1] or 0),
+                "tokens_after": int(snapshots[2] or 0),
+                "tokens_saved": max(
+                    0,
+                    int(snapshots[1] or 0) - int(snapshots[2] or 0),
+                ),
+            },
+            "extraction": {
+                "pending": int(job_counts.get("pending", 0)),
+                "processing": int(job_counts.get("processing", 0)),
+                "completed": int(job_counts.get("completed", 0)),
+                "failed": int(job_counts.get("failed", 0)),
+                "average_latency_ms": (
+                    float(average_extraction_ms)
+                    if average_extraction_ms is not None
+                    else None
+                ),
+            },
+            "tasks": {
+                "completed": int(run_counts.get(RunStatus.COMPLETED.value, 0)),
+                "failed": int(run_counts.get(RunStatus.FAILED.value, 0)),
+                "success_rate": (
+                    int(run_counts.get(RunStatus.COMPLETED.value, 0))
+                    / terminal_runs
+                    if terminal_runs
+                    else None
+                ),
+            },
+        }
 
 
 class MemorySettingsRepository:

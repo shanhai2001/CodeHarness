@@ -10,6 +10,7 @@ import type {
   AgentMode,
   AgentRun,
   MemoryJob,
+  MemoryMetrics,
   MemoryRecord,
   MemorySettings,
   MemorySettingsMutation,
@@ -188,6 +189,22 @@ export function verifyMemory(memoryId: string, workspaceId: string) {
   );
 }
 
+export function updateMemory(
+  memoryId: string,
+  data: {
+    workspace_id: string;
+    content: string;
+    type?: string;
+    applicable_conditions?: string | null;
+  },
+) {
+  return agentRequest<MemoryRecord>(`${API_BASE}/memory/${memoryId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
 export function deleteMemory(memoryId: string, workspaceId: string) {
   return agentRequest<void>(
     `${API_BASE}/memory/${memoryId}?${new URLSearchParams({ workspace_id: workspaceId })}`,
@@ -198,6 +215,12 @@ export function deleteMemory(memoryId: string, workspaceId: string) {
 export function getMemoryJobs(workspaceId: string) {
   return agentRequest<{ jobs: MemoryJob[] }>(
     `${API_BASE}/memory/jobs?${new URLSearchParams({ workspace_id: workspaceId })}`,
+  );
+}
+
+export function getMemoryMetrics(workspaceId: string) {
+  return agentRequest<MemoryMetrics>(
+    `${API_BASE}/memory/stats?${new URLSearchParams({ workspace_id: workspaceId })}`,
   );
 }
 

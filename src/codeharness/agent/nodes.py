@@ -19,11 +19,38 @@ from codeharness.agent.tool_parser import (
     tool_definition_to_openai,
     validate_tool_arguments,
 )
-from codeharness.context.token_counter import BudgetPlanner, TokenCounter
-from codeharness.context.offloading import ToolResultStore
 from codeharness.context.manager import ContextManager
+from codeharness.context.offloading import ToolResultStore
+from codeharness.context.token_counter import BudgetPlanner, TokenCounter
 from codeharness.hooks import HookEvent, HookRegistry
-from codeharness.workspace.tools import ToolDefinition, ToolRegistry, ToolResult
+from codeharness.workspace.tools import (
+    ToolCall,
+    ToolDefinition,
+    ToolRegistry,
+    ToolResult,
+)
+
+
+def is_context_limit_error(error: Exception) -> bool:
+    """Recognize definitive provider context-length rejections only."""
+    code = str(getattr(error, "code", "") or "").lower()
+    status_code = getattr(error, "status_code", None)
+    text = str(error).lower()
+    if code in {
+        "context_length_exceeded",
+        "input_too_long",
+        "prompt_too_long",
+    }:
+        return True
+    markers = (
+        "maximum context length",
+        "context length exceeded",
+        "context window",
+        "input is too long",
+        "prompt is too long",
+        "too many tokens",
+    )
+    return status_code == 400 and any(marker in text for marker in markers)
 
 
 async def model_node(
@@ -96,19 +123,78 @@ async def model_node(
     # Get tool definitions
     openai_tools = [tool_definition_to_openai(td) for td in tool_definitions]
 
-    # Call model
-    if stream_model:
+    # Provider-side context limits can be lower than directory metadata. A
+    # definitive rejection is safe to retry once after forced compaction because
+    # no completion was produced.
+    for attempt in range(2):
         response = None
-        async with aclosing(model_provider.stream_response(messages=model_messages, tools=openai_tools or None)) as stream:
-            async for item in stream:
-                if isinstance(item, str):
-                    event_bus.publish(Event(type=EventType.MODEL_STREAM_CHUNK, timestamp=datetime.utcnow(), data={"run_id": state["run_id"], "text": item}))
-                elif isinstance(item, ModelResponse):
-                    response = item
-        if response is None:
-            raise ValueError("Model stream ended without a complete response")
-    else:
-        response = await model_provider.generate(messages=model_messages, tools=openai_tools or None)
+        chunks_emitted = False
+        try:
+            if stream_model:
+                async with aclosing(
+                    model_provider.stream_response(
+                        messages=model_messages,
+                        tools=openai_tools or None,
+                    )
+                ) as stream:
+                    async for item in stream:
+                        if isinstance(item, str):
+                            chunks_emitted = True
+                            event_bus.publish(
+                                Event(
+                                    type=EventType.MODEL_STREAM_CHUNK,
+                                    timestamp=datetime.utcnow(),
+                                    data={
+                                        "run_id": state["run_id"],
+                                        "text": item,
+                                    },
+                                )
+                            )
+                        elif isinstance(item, ModelResponse):
+                            response = item
+                if response is None:
+                    raise ValueError(
+                        "Model stream ended without a complete response"
+                    )
+            else:
+                response = await model_provider.generate(
+                    messages=model_messages,
+                    tools=openai_tools or None,
+                )
+            break
+        except Exception as error:
+            if (
+                attempt > 0
+                or chunks_emitted
+                or context_manager is None
+                or not is_context_limit_error(error)
+            ):
+                raise
+            retried = await context_manager.prepare(
+                state_messages,
+                tool_definitions,
+                session_id=state["session_id"],
+                run_id=state["run_id"],
+                force=True,
+            )
+            if retried.compaction is None or not retried.compaction.compacted:
+                raise
+            state_messages = retried.messages
+            model_messages = [
+                langchain_to_model_message(message)
+                for message in state_messages
+            ]
+            event_bus.publish(
+                Event(
+                    type=EventType.MODEL_STARTED,
+                    timestamp=datetime.utcnow(),
+                    data={
+                        "run_id": state["run_id"],
+                        "iteration": state["iteration"],
+                        "retry": 1,
+                    },
+                )
+            )
 
     if hook_registry is not None:
         response_context = await hook_registry.trigger(
@@ -216,7 +302,11 @@ async def tool_node(
             )
         )
 
-        context = {"run_id": state["run_id"], "session_id": state["session_id"]}
+        context = {
+            "run_id": state["run_id"],
+            "session_id": state["session_id"],
+            "workspace_id": state["workspace_id"],
+        }
         decision = tool_executor.authorize(tool_call, state["workspace_id"])
         if inspect.isawaitable(decision):
             decision = await decision

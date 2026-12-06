@@ -53,6 +53,14 @@ class MemoryService:
             return f"project:{workspace_id}"
         return f"user:{self.user_scope_id}"
 
+    def _can_access(self, memory: Memory, workspace_id: str) -> bool:
+        if memory.scope is MemoryScope.PROJECT:
+            return memory.workspace_id == workspace_id
+        return memory.scope_id == self.scope_key(
+            workspace_id=workspace_id,
+            scope=MemoryScope.USER,
+        )
+
     def _metadata(
         self,
         memory: Memory,
@@ -115,12 +123,23 @@ class MemoryService:
             )
             if existing is not None:
                 return existing
+        scope_id = self.scope_key(
+            workspace_id=workspace_id,
+            scope=scope,
+        )
+        existing = await self.repository.find_equivalent(
+            scope_id=scope_id,
+            content=normalized,
+        )
+        if existing is not None:
+            return existing
         now = datetime.utcnow()
         memory = Memory(
             id=str(uuid.uuid4()),
             workspace_id=workspace_id,
             session_id=session_id,
             scope=scope,
+            scope_id=scope_id,
             type=memory_type,
             content=normalized,
             source=source,
@@ -172,7 +191,7 @@ class MemoryService:
                 "长期记忆尚未启用；请先配置 Embedding 模型"
             )
         memory = await self.repository.get(memory_id)
-        if memory is None or memory.workspace_id != workspace_id:
+        if memory is None or not self._can_access(memory, workspace_id):
             raise ValueError("Memory not found")
         if memory.status is MemoryStatus.VERIFIED and memory.backend_id:
             return memory
@@ -181,7 +200,7 @@ class MemoryService:
         if memory.expires_at is not None and memory.expires_at <= datetime.utcnow():
             raise ValueError("Expired memory cannot be verified")
         scope_key = self.scope_key(
-            workspace_id=memory.workspace_id,
+            workspace_id=workspace_id,
             scope=memory.scope,
         )
         backend_memory = await self.backend.add(
@@ -210,7 +229,7 @@ class MemoryService:
         applicable_conditions: str | None = None,
     ) -> Memory:
         memory = await self.repository.get(memory_id)
-        if memory is None or memory.workspace_id != workspace_id:
+        if memory is None or not self._can_access(memory, workspace_id):
             raise ValueError("Memory not found")
         normalized = self._validate_content(content)
         values: dict = {
@@ -231,7 +250,7 @@ class MemoryService:
                 }
             )
             scope_key = self.scope_key(
-                workspace_id=memory.workspace_id,
+                workspace_id=workspace_id,
                 scope=memory.scope,
             )
             await self.backend.update(
@@ -246,7 +265,7 @@ class MemoryService:
 
     async def delete(self, memory_id: str, workspace_id: str) -> bool:
         memory = await self.repository.get(memory_id)
-        if memory is None or memory.workspace_id != workspace_id:
+        if memory is None or not self._can_access(memory, workspace_id):
             return False
         if memory.backend_id:
             if self.backend is None:
@@ -269,6 +288,7 @@ class MemoryService:
             scope=scope,
             status=status,
             session_id=session_id,
+            user_scope_id=self.user_scope_id,
             limit=limit,
         )
 

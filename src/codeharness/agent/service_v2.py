@@ -25,14 +25,16 @@ from codeharness.context.compaction import (
     ContextCompactor,
     deserialize_messages,
 )
-from codeharness.context.memory import MemoryService
 from codeharness.context.manager import ContextManager
+from codeharness.context.memory import MemoryService
+from codeharness.context.memory_tools import RememberMemoryTool
 from codeharness.context.offloading import ToolResultStore
 from codeharness.context.token_counter import (
     BudgetPlanner,
     ContextBudgetExceeded,
     TokenCounter,
 )
+from codeharness.hooks import HookEvent, HookRegistry
 from codeharness.infrastructure.models import Run, RunStatus, Session
 from codeharness.infrastructure.repositories import (
     ContextSnapshotRepository,
@@ -40,7 +42,6 @@ from codeharness.infrastructure.repositories import (
     RunRepository,
     SessionRepository,
 )
-from codeharness.hooks import HookEvent, HookRegistry
 from codeharness.mcp import McpClientManager
 from codeharness.workspace.builtin_tools import AskUserTool
 from codeharness.workspace.tools import ToolDefinition, ToolRegistry
@@ -118,6 +119,12 @@ class AgentServiceV2:
         self.context_window = context_window
         self.snapshot_repo = snapshot_repo
         self.memory_service = memory_service
+        if (
+            memory_service is not None
+            and memory_service.enabled
+            and not tool_registry.has_tool(RememberMemoryTool.name)
+        ):
+            tool_registry.register(RememberMemoryTool(memory_service))
         self.token_counter = TokenCounter(getattr(model_provider, "model", "gpt-4o"))
         self.budget_planner = BudgetPlanner(context_window=context_window)
         self.compactor = ContextCompactor(

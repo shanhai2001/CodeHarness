@@ -283,6 +283,7 @@ class MemoryTable(Base):
         String, ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True
     )
     scope: Mapped[str] = mapped_column(String, nullable=False, default="project")
+    scope_id: Mapped[str] = mapped_column(String, nullable=False)
     type: Mapped[str] = mapped_column(String, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     source: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -312,6 +313,7 @@ class MemoryTable(Base):
         UniqueConstraint("source_run_id", "content", name="uq_memory_source_content"),
         Index("idx_memories_workspace_status", "workspace_id", "status", "updated_at"),
         Index("idx_memories_scope_status", "workspace_id", "scope", "status"),
+        Index("idx_memories_user_scope_status", "scope_id", "status", "updated_at"),
     )
 
 

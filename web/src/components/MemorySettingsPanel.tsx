@@ -5,6 +5,7 @@ import {
   Check,
   Database,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -16,10 +17,12 @@ import {
   deleteMemory,
   getMemories,
   getMemoryJobs,
+  getMemoryMetrics,
   getMemorySettings,
   rememberMemory,
   retryMemoryJob,
   searchMemories,
+  updateMemory,
   updateMemorySettings,
   verifyMemory,
 } from '../services/api';
@@ -39,17 +42,35 @@ function messageFor(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请稍后重试';
 }
 
+function formatCount(value: number | undefined) {
+  return value === undefined ? '—' : value.toLocaleString('zh-CN');
+}
+
+function formatPercent(value: number | null | undefined) {
+  return value === null || value === undefined
+    ? '—'
+    : `${Math.round(value * 100)}%`;
+}
+
+function formatDuration(value: number | null | undefined) {
+  if (value === null || value === undefined) return '—';
+  if (value < 1000) return `${Math.round(value)} ms`;
+  return `${(value / 1000).toFixed(1)} s`;
+}
+
 function MemoryCard({
   memory,
   enabled,
   busy,
   onVerify,
+  onEdit,
   onDelete,
 }: {
   memory: MemoryRecord;
   enabled: boolean;
   busy: string | null;
   onVerify: (memory: MemoryRecord) => void;
+  onEdit: (memory: MemoryRecord) => void;
   onDelete: (memory: MemoryRecord) => void;
 }) {
   const isCandidate = memory.status === 'candidate';
@@ -113,6 +134,16 @@ function MemoryCard({
           )}
           <button
             type="button"
+            onClick={() => onEdit(memory)}
+            disabled={busy !== null}
+            title="编辑记忆"
+            aria-label={`编辑记忆：${memory.content.slice(0, 40)}`}
+            className="rounded-lg p-2 text-[#596473] hover:bg-[#eef1f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Pencil size={16} />
+          </button>
+          <button
+            type="button"
             onClick={() => onDelete(memory)}
             disabled={busy !== null}
             title="删除记忆"
@@ -147,6 +178,11 @@ export default function MemorySettingsPanel({
     queryFn: () => getMemoryJobs(workspaceId as string),
     enabled: Boolean(workspaceId),
   });
+  const metricsQuery = useQuery({
+    queryKey: ['memory-metrics', workspaceId],
+    queryFn: () => getMemoryMetrics(workspaceId as string),
+    enabled: Boolean(workspaceId),
+  });
   const [enabled, setEnabled] = useState(false);
   const [embeddingModelId, setEmbeddingModelId] = useState('');
   const [embeddingDimensions, setEmbeddingDimensions] = useState('');
@@ -158,6 +194,9 @@ export default function MemorySettingsPanel({
   const [searchResults, setSearchResults] = useState<MemoryRecord[] | null>(
     null,
   );
+  const [editingMemory, setEditingMemory] = useState<MemoryRecord | null>(null);
+  const [editContent, setEditContent] = useState('');
+  const [editConditions, setEditConditions] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
     kind: 'success' | 'error';
@@ -202,6 +241,7 @@ export default function MemorySettingsPanel({
       queryClient.invalidateQueries({ queryKey: ['memory-settings'] }),
       queryClient.invalidateQueries({ queryKey: ['memories', workspaceId] }),
       queryClient.invalidateQueries({ queryKey: ['memory-jobs', workspaceId] }),
+      queryClient.invalidateQueries({ queryKey: ['memory-metrics', workspaceId] }),
     ]);
   };
 
@@ -295,6 +335,40 @@ export default function MemorySettingsPanel({
         items ? items.filter((item) => item.id !== memory.id) : null,
       );
       setNotice({ kind: 'success', text: '记忆已删除' });
+    } catch (error) {
+      setNotice({ kind: 'error', text: messageFor(error) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const beginEdit = (memory: MemoryRecord) => {
+    setEditingMemory(memory);
+    setEditContent(memory.content);
+    setEditConditions(memory.applicable_conditions || '');
+    setNotice(null);
+  };
+
+  const saveEdit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!workspaceId || !editingMemory || !editContent.trim()) return;
+    setBusy(`edit:${editingMemory.id}`);
+    setNotice(null);
+    try {
+      const updated = await updateMemory(editingMemory.id, {
+        workspace_id: workspaceId,
+        content: editContent.trim(),
+        type: editingMemory.type,
+        applicable_conditions: editConditions.trim() || null,
+      });
+      setEditingMemory(null);
+      setSearchResults((items) =>
+        items
+          ? items.map((item) => (item.id === updated.id ? updated : item))
+          : null,
+      );
+      await refresh();
+      setNotice({ kind: 'success', text: '记忆已更新' });
     } catch (error) {
       setNotice({ kind: 'error', text: messageFor(error) });
     } finally {
@@ -524,18 +598,66 @@ export default function MemorySettingsPanel({
         </p>
       ) : (
         <>
-          <div className="mt-6 grid gap-3 sm:grid-cols-3">
+          <div className="mt-6 grid gap-3 grid-cols-2 lg:grid-cols-3">
             <div className="rounded-2xl bg-[#f5f5f2] px-4 py-3">
               <span className="text-xs text-[#777]">待确认</span>
-              <strong className="mt-1 block text-xl">{candidates.length}</strong>
+              <strong className="mt-1 block text-xl">
+                {formatCount(
+                  metricsQuery.data?.memories.candidate ?? candidates.length,
+                )}
+              </strong>
             </div>
             <div className="rounded-2xl bg-[#f5f5f2] px-4 py-3">
               <span className="text-xs text-[#777]">可信记忆</span>
-              <strong className="mt-1 block text-xl">{verified.length}</strong>
+              <strong className="mt-1 block text-xl">
+                {formatCount(
+                  metricsQuery.data?.memories.verified ?? verified.length,
+                )}
+              </strong>
+              <span className="mt-1 block text-[10px] text-[#888]">
+                被检索覆盖{' '}
+                {formatPercent(metricsQuery.data?.memories.access_coverage)}
+              </span>
             </div>
             <div className="rounded-2xl bg-[#f5f5f2] px-4 py-3">
               <span className="text-xs text-[#777]">失败任务</span>
-              <strong className="mt-1 block text-xl">{failedJobs.length}</strong>
+              <strong className="mt-1 block text-xl">
+                {formatCount(
+                  metricsQuery.data?.extraction.failed ?? failedJobs.length,
+                )}
+              </strong>
+            </div>
+            <div className="rounded-2xl bg-[#f5f5f2] px-4 py-3">
+              <span className="text-xs text-[#777]">被检索过</span>
+              <strong className="mt-1 block text-xl">
+                {formatCount(metricsQuery.data?.memories.accessed)}
+              </strong>
+            </div>
+            <div className="rounded-2xl bg-[#f5f5f2] px-4 py-3">
+              <span className="text-xs text-[#777]">压缩节省 Token</span>
+              <strong className="mt-1 block text-xl">
+                {formatCount(metricsQuery.data?.context.tokens_saved)}
+              </strong>
+              <span className="mt-1 block text-[10px] text-[#888]">
+                {formatCount(metricsQuery.data?.context.snapshots)} 个快照
+              </span>
+            </div>
+            <div className="rounded-2xl bg-[#f5f5f2] px-4 py-3">
+              <span className="text-xs text-[#777]">提取耗时</span>
+              <strong className="mt-1 block text-xl">
+                {formatDuration(metricsQuery.data?.extraction.average_latency_ms)}
+              </strong>
+              <span className="mt-1 block text-[10px] text-[#888]">平均用时</span>
+            </div>
+            <div className="rounded-2xl bg-[#f5f5f2] px-4 py-3">
+              <span className="text-xs text-[#777]">任务成功率</span>
+              <strong className="mt-1 block text-xl">
+                {formatPercent(metricsQuery.data?.tasks.success_rate)}
+              </strong>
+              <span className="mt-1 block text-[10px] text-[#888]">
+                {formatCount(metricsQuery.data?.tasks.completed)} 成功 ·{' '}
+                {formatCount(metricsQuery.data?.tasks.failed)} 失败
+              </span>
             </div>
           </div>
 
@@ -636,6 +758,7 @@ export default function MemorySettingsPanel({
                       enabled={enabled}
                       busy={busy}
                       onVerify={(item) => void verify(item)}
+                      onEdit={beginEdit}
                       onDelete={(item) => void remove(item)}
                     />
                   ))
@@ -646,6 +769,54 @@ export default function MemorySettingsPanel({
                 )}
               </div>
             </div>
+          )}
+
+          {editingMemory && (
+            <form
+              onSubmit={saveEdit}
+              className="mt-5 rounded-2xl border border-[#cdd5df] bg-[#f7f9fb] p-4"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <h4 className="text-sm font-semibold">编辑记忆</h4>
+                <button
+                  type="button"
+                  onClick={() => setEditingMemory(null)}
+                  className="text-xs text-[#777] hover:text-[#171717]"
+                >
+                  取消
+                </button>
+              </div>
+              <textarea
+                aria-label="编辑后的记忆内容"
+                value={editContent}
+                onChange={(event) => setEditContent(event.target.value)}
+                rows={4}
+                maxLength={20000}
+                className="mt-3 w-full resize-y rounded-xl border border-[#dededb] bg-white px-3 py-2 text-sm leading-6 outline-none focus:border-[#8b8b88] focus:ring-2 focus:ring-[#dcdcd8]"
+              />
+              <input
+                aria-label="记忆适用条件"
+                value={editConditions}
+                onChange={(event) => setEditConditions(event.target.value)}
+                maxLength={4000}
+                placeholder="适用条件（可选）"
+                className={fieldClass}
+              />
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={!editContent.trim() || busy !== null}
+                  className={primaryClass}
+                >
+                  {busy === `edit:${editingMemory.id}` ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Check size={15} />
+                  )}
+                  保存修改
+                </button>
+              </div>
+            </form>
           )}
 
           <div className="mt-7">
@@ -662,6 +833,7 @@ export default function MemorySettingsPanel({
                     enabled={enabled}
                     busy={busy}
                     onVerify={(item) => void verify(item)}
+                    onEdit={beginEdit}
                     onDelete={(item) => void remove(item)}
                   />
                 ))
@@ -684,6 +856,7 @@ export default function MemorySettingsPanel({
                     enabled={enabled}
                     busy={busy}
                     onVerify={(item) => void verify(item)}
+                    onEdit={beginEdit}
                     onDelete={(item) => void remove(item)}
                   />
                 ))

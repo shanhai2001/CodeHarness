@@ -205,6 +205,7 @@ class Memory:
     workspace_id: str
     session_id: str | None
     scope: MemoryScope
+    scope_id: str
     type: str
     content: str
     source: str | None

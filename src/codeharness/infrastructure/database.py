@@ -80,6 +80,7 @@ class Database:
                     existing = {column[1] for column in memory_columns}
                     additions = {
                         "scope": "VARCHAR NOT NULL DEFAULT 'project'",
+                        "scope_id": "VARCHAR",
                         "source_run_id": "VARCHAR",
                         "evidence_refs": "TEXT NOT NULL DEFAULT '[]'",
                         "backend_id": "VARCHAR",
@@ -90,11 +91,18 @@ class Database:
                         "last_accessed_at": "DATETIME",
                         "expires_at": "DATETIME",
                     }
+                    added_scope_id = "scope_id" not in existing
                     for name, column_type in additions.items():
                         if name not in existing:
                             db.execute(
                                 f"ALTER TABLE memories ADD COLUMN {name} {column_type}"
                             )
+                    db.execute(
+                        "UPDATE memories SET scope_id = CASE "
+                        "WHEN scope = 'user' THEN 'user:local' "
+                        "ELSE 'project:' || workspace_id END "
+                        "WHERE scope_id IS NULL OR scope_id = ''"
+                    )
                     db.execute(
                         "CREATE INDEX IF NOT EXISTS idx_memories_scope_status "
                         "ON memories(workspace_id, scope, status)"
@@ -105,7 +113,7 @@ class Database:
                         "WHERE type='table' AND name='memories'"
                     ).fetchone()
                     create_sql = schema_sql[0] if schema_sql else ""
-                    needs_rebuild = any(
+                    needs_rebuild = added_scope_id or any(
                         marker not in create_sql
                         for marker in (
                             "deprecated",
@@ -134,6 +142,7 @@ class Database:
                                     workspace_id VARCHAR NOT NULL,
                                     session_id VARCHAR,
                                     scope VARCHAR NOT NULL DEFAULT 'project',
+                                    scope_id VARCHAR NOT NULL,
                                     type VARCHAR NOT NULL,
                                     content TEXT NOT NULL,
                                     source TEXT,
@@ -172,6 +181,7 @@ class Database:
                                 "workspace_id",
                                 "session_id",
                                 "scope",
+                                "scope_id",
                                 "type",
                                 "content",
                                 "source",
@@ -207,6 +217,10 @@ class Database:
                             db.execute(
                                 "CREATE INDEX idx_memories_scope_status "
                                 "ON memories(workspace_id, scope, status)"
+                            )
+                            db.execute(
+                                "CREATE INDEX idx_memories_user_scope_status "
+                                "ON memories(scope_id, status, updated_at)"
                             )
                             if db.execute("PRAGMA foreign_key_check").fetchone():
                                 raise RuntimeError(

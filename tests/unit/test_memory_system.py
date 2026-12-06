@@ -8,11 +8,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from codeharness.agent.events import EventBus
+from codeharness.agent.model import ModelMessage, ModelResponse
+from codeharness.agent.nodes import model_node
 from codeharness.context.compaction import ContextCompactor
 from codeharness.context.extraction import MemoryExtractionService
 from codeharness.context.manager import ContextManager
 from codeharness.context.mem0_adapter import BackendMemory
 from codeharness.context.memory import MemoryService, SensitiveMemoryError
+from codeharness.context.memory_tools import RememberMemoryTool
 from codeharness.context.offloading import ReadToolResultTool, ToolResultStore
 from codeharness.context.runtime import (
     is_chat_completion_model,
@@ -38,12 +42,14 @@ from codeharness.infrastructure.models import (
     Workspace,
 )
 from codeharness.infrastructure.repositories import (
+    ContextSnapshotRepository,
+    MemoryJobRepository,
     MemoryRepository,
     RunRepository,
     SessionRepository,
     WorkspaceRepository,
 )
-from codeharness.workspace.tools import ToolResult
+from codeharness.workspace.tools import ToolRegistry, ToolResult
 
 
 class FakeMemoryBackend:
@@ -246,6 +252,12 @@ async def test_candidate_is_not_retrieved_until_verified_and_scopes_stay_isolate
                 scope=MemoryScope.USER,
             )
             await service.verify(preference.id, "workspace-a")
+            duplicate = await service.add_candidate(
+                workspace_id="workspace-a",
+                content="Prefer concise answers.",
+                scope=MemoryScope.USER,
+            )
+            assert duplicate.id == preference.id
             cross_workspace_user_block = await service.context_block(
                 query="answer style",
                 workspace_id="workspace-b",
@@ -253,6 +265,13 @@ async def test_candidate_is_not_retrieved_until_verified_and_scopes_stay_isolate
             )
             assert cross_workspace_user_block is not None
             assert "Prefer concise answers." in cross_workspace_user_block
+            listed_in_workspace_b = await service.list(
+                workspace_id="workspace-b",
+                scope=MemoryScope.USER,
+            )
+            assert [memory.id for memory in listed_in_workspace_b] == [
+                preference.id
+            ]
             with pytest.raises(SensitiveMemoryError):
                 await service.add_candidate(
                     workspace_id="workspace-a",
@@ -261,6 +280,371 @@ async def test_candidate_is_not_retrieved_until_verified_and_scopes_stay_isolate
             await session.commit()
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_persists_explicit_memory_with_provenance(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "memory-tool.db")
+    await db.initialize()
+    await _seed_database(db)
+    backend = FakeMemoryBackend()
+    try:
+        async with db.get_session() as session:
+            service = MemoryService(
+                MemoryRepository(session),
+                backend=backend,
+                user_scope_id="local",
+                embedding_fingerprint="embedding-v1",
+            )
+            result = await RememberMemoryTool(service).execute(
+                {
+                    "content": "This repository uses pytest.",
+                    "scope": "project",
+                },
+                {
+                    "workspace_id": "workspace-a",
+                    "session_id": "session-a",
+                    "run_id": "run-a",
+                },
+            )
+            assert result.status == "success"
+            memory = await service.repository.get(result.content["id"])
+            assert memory is not None
+            assert memory.status is MemoryStatus.VERIFIED
+            assert memory.source == "agent_explicit"
+            assert memory.source_run_id == "run-a"
+            await session.commit()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_user_memory_management_is_cross_workspace_but_project_is_not(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "memory-scope-management.db")
+    await db.initialize()
+    await _seed_database(db)
+    backend = FakeMemoryBackend()
+    try:
+        async with db.get_session() as session:
+            service = MemoryService(
+                MemoryRepository(session),
+                backend=backend,
+                user_scope_id="local",
+                embedding_fingerprint="embedding-v1",
+            )
+            user_memory = await service.add_candidate(
+                workspace_id="workspace-a",
+                content="Prefer concise answers.",
+                scope=MemoryScope.USER,
+            )
+            project_memory = await service.add_candidate(
+                workspace_id="workspace-a",
+                content="This project uses pytest.",
+                scope=MemoryScope.PROJECT,
+            )
+
+            verified = await service.verify(user_memory.id, "workspace-b")
+            assert verified.status is MemoryStatus.VERIFIED
+            edited = await service.edit(
+                user_memory.id,
+                "workspace-b",
+                content="Prefer concise English answers.",
+                applicable_conditions="When the request does not specify a language.",
+            )
+            assert edited.workspace_id == "workspace-a"
+            assert edited.scope_id == "user:local"
+            assert edited.content == "Prefer concise English answers."
+
+            with pytest.raises(ValueError, match="Memory not found"):
+                await service.verify(project_memory.id, "workspace-b")
+            with pytest.raises(ValueError, match="Memory not found"):
+                await service.edit(
+                    project_memory.id,
+                    "workspace-b",
+                    content="Cross-workspace edit",
+                )
+            assert not await service.delete(project_memory.id, "workspace-b")
+            assert await service.delete(user_memory.id, "workspace-b")
+            await session.commit()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_memory_metrics_aggregate_memory_context_jobs_and_runs(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "memory-metrics.db")
+    await db.initialize()
+    await _seed_database(db)
+    backend = FakeMemoryBackend()
+    try:
+        async with db.get_session() as session:
+            service = MemoryService(
+                MemoryRepository(session),
+                backend=backend,
+                user_scope_id="local",
+                embedding_fingerprint="embedding-v1",
+            )
+            verified = await service.remember(
+                workspace_id="workspace-a",
+                content="Run the complete pytest suite.",
+                source="user",
+            )
+            await service.context_block(
+                query="How should tests run?",
+                workspace_id="workspace-a",
+                session_id="session-a",
+            )
+            await service.add_candidate(
+                workspace_id="workspace-a",
+                content="A candidate awaiting review.",
+            )
+            deprecated = await service.add_candidate(
+                workspace_id="workspace-a",
+                content="An obsolete project convention.",
+            )
+            await service.repository.update(
+                deprecated.id,
+                status=MemoryStatus.DEPRECATED,
+            )
+
+            await ContextSnapshotRepository(session).save(
+                session_id="session-a",
+                run_id="run-a",
+                snapshot_data="[]",
+                summary="Earlier work was compacted.",
+                tokens_before=1200,
+                tokens_after=300,
+                model_id="gpt-4o",
+            )
+            jobs = MemoryJobRepository(session)
+            queued = await jobs.enqueue(
+                workspace_id="workspace-a",
+                session_id="session-a",
+                run_id="run-a",
+            )
+            claimed = await jobs.claim_next()
+            assert claimed is not None and claimed.id == queued.id
+            await jobs.complete(queued.id)
+
+            now = datetime.utcnow()
+            await RunRepository(session).create(
+                Run(
+                    id="run-failed",
+                    session_id="session-a",
+                    status=RunStatus.FAILED,
+                    user_message="A failed task",
+                    result=None,
+                    error="provider failure",
+                    usage_total_tokens=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            metrics = await MemoryRepository(session).metrics(
+                workspace_id="workspace-a",
+                user_scope_id="local",
+            )
+            await session.commit()
+
+        assert verified.status is MemoryStatus.VERIFIED
+        assert metrics["memories"] == {
+            "candidate": 1,
+            "verified": 1,
+            "deprecated": 1,
+            "accessed": 1,
+            "access_coverage": 1.0,
+        }
+        assert metrics["context"] == {
+            "snapshots": 1,
+            "tokens_before": 1200,
+            "tokens_after": 300,
+            "tokens_saved": 900,
+        }
+        assert metrics["extraction"]["completed"] == 1
+        assert metrics["extraction"]["failed"] == 0
+        assert metrics["extraction"]["average_latency_ms"] is not None
+        assert metrics["tasks"] == {
+            "completed": 1,
+            "failed": 1,
+            "success_rate": 0.5,
+        }
+    finally:
+        await db.close()
+
+
+class ProviderContextLimitError(Exception):
+    status_code = 400
+    code = "context_length_exceeded"
+
+
+class ContextLimitThenSuccessProvider:
+    model = "gpt-4o"
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.message_counts: list[int] = []
+
+    async def generate(self, *, messages: list[ModelMessage], tools=None):
+        self.calls += 1
+        self.message_counts.append(len(messages))
+        if self.calls == 1:
+            raise ProviderContextLimitError("maximum context length exceeded")
+        return ModelResponse(
+            content="retried after compaction",
+            tool_calls=None,
+            usage=None,
+            finish_reason="stop",
+        )
+
+
+@pytest.mark.asyncio
+async def test_provider_context_limit_retries_once_with_forced_compaction():
+    snapshots = CommitTrackingSnapshots()
+    manager = ContextManager(
+        snapshot_repo=snapshots,
+        token_counter=TokenCounter("gpt-4o"),
+        budget_planner=BudgetPlanner(context_window=128000),
+        compactor=ContextCompactor(keep_recent_turns=1),
+        model_id="gpt-4o",
+    )
+    provider = ContextLimitThenSuccessProvider()
+    messages = [
+        HumanMessage(content=f"message {index}")
+        if index % 2 == 0
+        else AIMessage(content=f"answer {index}")
+        for index in range(6)
+    ]
+    result = await model_node(
+        {
+            "messages": messages,
+            "context_messages": messages,
+            "pending_tool_calls": [],
+            "iteration": 0,
+            "workspace_id": "workspace-a",
+            "session_id": "session-a",
+            "run_id": "run-a",
+        },
+        provider,
+        ToolRegistry(),
+        EventBus(),
+        context_window=128000,
+        context_manager=manager,
+    )
+
+    assert provider.calls == 2
+    assert provider.message_counts[1] < provider.message_counts[0]
+    assert snapshots.commits == 1
+    assert result["messages"][-1].content == "retried after compaction"
+
+
+class AlwaysContextLimitedProvider:
+    model = "gpt-4o"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def generate(self, *, messages: list[ModelMessage], tools=None):
+        self.calls += 1
+        raise ProviderContextLimitError("maximum context length exceeded")
+
+
+@pytest.mark.asyncio
+async def test_provider_context_limit_retry_is_capped_at_one():
+    snapshots = CommitTrackingSnapshots()
+    manager = ContextManager(
+        snapshot_repo=snapshots,
+        token_counter=TokenCounter("gpt-4o"),
+        budget_planner=BudgetPlanner(context_window=128000),
+        compactor=ContextCompactor(keep_recent_turns=1),
+        model_id="gpt-4o",
+    )
+    provider = AlwaysContextLimitedProvider()
+    messages = [
+        HumanMessage(content=f"message {index}")
+        if index % 2 == 0
+        else AIMessage(content=f"answer {index}")
+        for index in range(6)
+    ]
+
+    with pytest.raises(ProviderContextLimitError):
+        await model_node(
+            {
+                "messages": messages,
+                "context_messages": messages,
+                "pending_tool_calls": [],
+                "iteration": 0,
+                "workspace_id": "workspace-a",
+                "session_id": "session-a",
+                "run_id": "run-a",
+            },
+            provider,
+            ToolRegistry(),
+            EventBus(),
+            context_window=128000,
+            context_manager=manager,
+        )
+
+    assert provider.calls == 2
+    assert snapshots.commits == 1
+
+
+class ContextLimitedStreamingProvider:
+    model = "gpt-4o"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def stream_response(self, *, messages: list[ModelMessage], tools=None):
+        self.calls += 1
+        yield "partial response"
+        raise ProviderContextLimitError("maximum context length exceeded")
+
+
+@pytest.mark.asyncio
+async def test_context_limit_is_not_retried_after_streaming_output():
+    snapshots = CommitTrackingSnapshots()
+    manager = ContextManager(
+        snapshot_repo=snapshots,
+        token_counter=TokenCounter("gpt-4o"),
+        budget_planner=BudgetPlanner(context_window=128000),
+        compactor=ContextCompactor(keep_recent_turns=1),
+        model_id="gpt-4o",
+    )
+    provider = ContextLimitedStreamingProvider()
+    messages = [
+        HumanMessage(content=f"message {index}")
+        if index % 2 == 0
+        else AIMessage(content=f"answer {index}")
+        for index in range(6)
+    ]
+
+    with pytest.raises(ProviderContextLimitError):
+        await model_node(
+            {
+                "messages": messages,
+                "context_messages": messages,
+                "pending_tool_calls": [],
+                "iteration": 0,
+                "workspace_id": "workspace-a",
+                "session_id": "session-a",
+                "run_id": "run-a",
+            },
+            provider,
+            ToolRegistry(),
+            EventBus(),
+            stream_model=True,
+            context_window=128000,
+            context_manager=manager,
+        )
+
+    assert provider.calls == 1
+    assert snapshots.commits == 0
 
 
 def test_compaction_preserves_unresolved_tool_groups_and_uses_data_message():
@@ -551,6 +935,7 @@ async def test_legacy_memory_schema_is_rebuilt_without_losing_rows(tmp_path: Pat
         }
         assert {
             "scope",
+            "scope_id",
             "source_run_id",
             "evidence_refs",
             "backend_id",
@@ -558,12 +943,26 @@ async def test_legacy_memory_schema_is_rebuilt_without_losing_rows(tmp_path: Pat
             "version",
         } <= columns
         rows = connection.execute(
-            "SELECT id, status, scope, evidence_refs, version "
+            "SELECT id, status, scope, scope_id, evidence_refs, version "
             "FROM memories ORDER BY id"
         ).fetchall()
         assert rows == [
-            ("candidate-1", "candidate", "project", "[]", 1),
-            ("verified-1", "verified", "project", "[]", 1),
+            (
+                "candidate-1",
+                "candidate",
+                "project",
+                "project:workspace-a",
+                "[]",
+                1,
+            ),
+            (
+                "verified-1",
+                "verified",
+                "project",
+                "project:workspace-a",
+                "[]",
+                1,
+            ),
         ]
         connection.execute(
             "UPDATE memories "
