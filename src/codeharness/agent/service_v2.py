@@ -326,7 +326,7 @@ class AgentServiceV2:
             if run is not None:
                 session = await self.session_repo.get(run.session_id)
                 if session is not None and session.workspace_id is not None:
-                    await self.memory_job_repo.enqueue(
+                    await self.memory_job_repo.enqueue_best_effort(
                         workspace_id=session.workspace_id,
                         session_id=session.id,
                         run_id=run_id,
@@ -470,7 +470,13 @@ class AgentServiceV2:
                     session_id=session.id,
                 )
                 if block:
-                    all_messages.insert(0, HumanMessage(content=block))
+                    all_messages.insert(
+                        0,
+                        HumanMessage(
+                            content=block,
+                            name="codeharness_long_term_memory",
+                        ),
+                    )
             all_messages = await self._fit_context(
                 all_messages,
                 self._tool_definitions(),

@@ -156,7 +156,12 @@ class ToolResultStore:
         path = directory / f"{artifact_id}.json"
         if not path.is_file():
             raise FileNotFoundError("Tool result artifact not found")
-        text = path.read_text(encoding="utf-8")
+        encoded = path.read_bytes()
+        expected_digest = artifact_id.rsplit("-", 1)[-1]
+        actual_digest = hashlib.sha256(encoded).hexdigest()[:16]
+        if actual_digest != expected_digest:
+            raise ValueError("Tool result artifact integrity check failed")
+        text = encoded.decode("utf-8")
         chunk = text[offset : offset + limit]
         next_offset = offset + len(chunk)
         return {

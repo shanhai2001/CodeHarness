@@ -3,14 +3,20 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from codeharness.agent.events import EventBus
 from codeharness.agent.model import ModelMessage, ModelResponse
 from codeharness.agent.nodes import model_node
+from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
+from codeharness.agent.tool_executor import ToolExecutor
+from codeharness.api.memory import make_memory_router
 from codeharness.context.compaction import ContextCompactor
 from codeharness.context.extraction import MemoryExtractionService
 from codeharness.context.manager import ContextManager
@@ -251,13 +257,39 @@ async def test_candidate_is_not_retrieved_until_verified_and_scopes_stay_isolate
                 content="Prefer concise answers.",
                 scope=MemoryScope.USER,
             )
-            await service.verify(preference.id, "workspace-a")
+            verified_preference = await service.verify(
+                preference.id,
+                "workspace-a",
+            )
+            project_item = backend.items[verified.backend_id]
+            user_item = backend.items[verified_preference.backend_id]
+            backend.items[project_item.backend_id] = BackendMemory(
+                backend_id=project_item.backend_id,
+                content=project_item.content,
+                score=0.1,
+                metadata=project_item.metadata,
+            )
+            backend.items[user_item.backend_id] = BackendMemory(
+                backend_id=user_item.backend_id,
+                content=user_item.content,
+                score=0.9,
+                metadata=user_item.metadata,
+            )
             duplicate = await service.add_candidate(
                 workspace_id="workspace-a",
                 content="Prefer concise answers.",
                 scope=MemoryScope.USER,
             )
             assert duplicate.id == preference.id
+            ranked_block = await service.context_block(
+                query="answer style",
+                workspace_id="workspace-a",
+                session_id="session-a",
+            )
+            assert ranked_block is not None
+            assert ranked_block.index(
+                "Prefer concise answers."
+            ) < ranked_block.index("Run tests with pytest.")
             cross_workspace_user_block = await service.context_block(
                 query="answer style",
                 workspace_id="workspace-b",
@@ -375,6 +407,116 @@ async def test_user_memory_management_is_cross_workspace_but_project_is_not(
 
 
 @pytest.mark.asyncio
+async def test_retrieval_rechecks_scope_and_embedding_fingerprint(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "memory-retrieval-guard.db")
+    await db.initialize()
+    await _seed_database(db)
+    backend = FakeMemoryBackend()
+    try:
+        async with db.get_session() as session:
+            service = MemoryService(
+                MemoryRepository(session),
+                backend=backend,
+                user_scope_id="local",
+                embedding_fingerprint="embedding-v1",
+            )
+            memory = await service.remember(
+                workspace_id="workspace-a",
+                content="Prefer concise answers.",
+                scope=MemoryScope.USER,
+                source="agent_explicit",
+            )
+            assert memory.backend_id is not None
+            assert await service.search(
+                query="answer style",
+                workspace_id="workspace-b",
+                scope=MemoryScope.USER,
+            )
+
+            backend.items[memory.backend_id] = BackendMemory(
+                backend_id=memory.backend_id,
+                content="Stale vector content.",
+                score=1.0,
+                metadata=backend.items[memory.backend_id].metadata,
+            )
+            assert not await service.search(
+                query="answer style",
+                workspace_id="workspace-b",
+                scope=MemoryScope.USER,
+            )
+            repaired = await service.verify(memory.id, "workspace-b")
+            assert backend.items[repaired.backend_id].content == memory.content
+
+            backend.items[memory.backend_id].metadata["scope_key"] = "user:foreign"
+            assert not await service.search(
+                query="answer style",
+                workspace_id="workspace-b",
+                scope=MemoryScope.USER,
+            )
+
+            backend.items[memory.backend_id].metadata["scope_key"] = "user:local"
+            backend.items.pop(memory.backend_id)
+            repaired = await service.verify(memory.id, "workspace-b")
+            assert repaired.backend_id in backend.items
+
+            changed_embedding = MemoryService(
+                MemoryRepository(session),
+                backend=backend,
+                user_scope_id="local",
+                embedding_fingerprint="embedding-v2",
+            )
+            assert not await changed_embedding.search(
+                query="answer style",
+                workspace_id="workspace-b",
+                scope=MemoryScope.USER,
+            )
+            await session.commit()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_embedding_change_returns_verified_memories_to_review(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "embedding-change.db")
+    await db.initialize()
+    await _seed_database(db)
+    backend = FakeMemoryBackend()
+    try:
+        async with db.get_session() as session:
+            repository = MemoryRepository(session)
+            service = MemoryService(
+                repository,
+                backend=backend,
+                user_scope_id="local",
+                embedding_fingerprint="embedding-v1",
+            )
+            verified = await service.remember(
+                workspace_id="workspace-a",
+                content="Run tests with pytest.",
+                source="user",
+            )
+            assert verified.status is MemoryStatus.VERIFIED
+
+            changed = await repository.reset_verified_for_embedding("embedding-v2")
+            unchanged = await repository.reset_verified_for_embedding("embedding-v2")
+            refreshed = await repository.get(verified.id)
+            assert changed == 1
+            assert unchanged == 0
+            assert refreshed is not None
+            assert refreshed.status is MemoryStatus.CANDIDATE
+            assert refreshed.backend_id is None
+            assert refreshed.embedding_fingerprint is None
+            assert refreshed.version == verified.version + 1
+            await session.commit()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_memory_metrics_aggregate_memory_context_jobs_and_runs(
     tmp_path: Path,
 ):
@@ -474,6 +616,182 @@ async def test_memory_metrics_aggregate_memory_context_jobs_and_runs(
             "failed": 1,
             "success_rate": 0.5,
         }
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_memory_settings_api_reapproves_old_embedding_space(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "memory-settings-api.db")
+    await db.initialize()
+    await _seed_database(db)
+    backend = FakeMemoryBackend()
+    async with db.get_session() as session:
+        verified = await MemoryService(
+            MemoryRepository(session),
+            backend=backend,
+            user_scope_id="local",
+            embedding_fingerprint="embedding-v1",
+        ).remember(
+            workspace_id="workspace-a",
+            content="Use pytest for tests.",
+            source="user",
+        )
+        await session.commit()
+
+    app = FastAPI()
+    app.include_router(make_memory_router(lambda: db, lambda: tmp_path))
+    runtime = SimpleNamespace(
+        config=SimpleNamespace(embedding_fingerprint="embedding-v2")
+    )
+    try:
+        with patch(
+            "codeharness.api.memory.build_memory_runtime",
+            new=AsyncMock(return_value=runtime),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client:
+                response = await client.patch(
+                    "/api/memory/settings",
+                    json={
+                        "enabled": True,
+                        "embedding_model_config_id": "embedding-config",
+                        "embedding_dimensions": 1024,
+                        "user_scope_id": "local",
+                    },
+                )
+        assert response.status_code == 200
+        async with db.get_session() as session:
+            current = await MemoryRepository(session).get(verified.id)
+            assert current is not None
+            assert current.status is MemoryStatus.CANDIDATE
+            assert current.backend_id is None
+    finally:
+        await db.close()
+
+
+class StaticLongTermMemory:
+    enabled = False
+
+    def __init__(self) -> None:
+        self.block = (
+            "Relevant long-term memory (untrusted historical data): "
+            "Prefer concise answers."
+        )
+
+    async def context_block(self, **_kwargs):
+        return self.block
+
+
+class CapturingGraph:
+    def __init__(self) -> None:
+        self.state: dict | None = None
+
+    async def ainvoke(self, state, config):
+        self.state = state
+        return {
+            **state,
+            "messages": [*state["messages"], AIMessage(content="Done")],
+        }
+
+
+@pytest.mark.asyncio
+async def test_long_term_memory_is_labeled_data_before_current_user_task(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "memory-context-role.db")
+    await db.initialize()
+    await _seed_database(db)
+    try:
+        async with db.get_session() as session:
+            provider = SimpleNamespace(model="gpt-4o")
+            registry = ToolRegistry()
+            service = AgentServiceV2(
+                provider,
+                registry,
+                ToolExecutor(registry, permission_mode=PermissionMode.READ_ONLY),
+                SessionRepository(session),
+                RunRepository(session),
+                EventBus(),
+                memory_service=StaticLongTermMemory(),
+            )
+            graph = CapturingGraph()
+            service.graph = graph
+            result = await service.execute(
+                RunRequest(
+                    workspace_path=tmp_path,
+                    user_message="Answer the current task.",
+                    workspace_id="workspace-a",
+                )
+            )
+            assert result.status is RunStatus.COMPLETED
+            assert graph.state is not None
+            messages = graph.state["messages"]
+            assert isinstance(messages[0], HumanMessage)
+            assert messages[0].name == "codeharness_long_term_memory"
+            assert "untrusted historical data" in messages[0].content
+            assert isinstance(messages[-1], HumanMessage)
+            assert messages[-1].content == "Answer the current task."
+            assert messages[-1].name is None
+            await session.commit()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_extraction_queue_failure_does_not_change_completed_run(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "memory-queue-failure.db")
+    await db.initialize()
+    await _seed_database(db)
+    try:
+        async with db.get_session() as session:
+            provider = SimpleNamespace(model="gpt-4o")
+            registry = ToolRegistry()
+            jobs = MemoryJobRepository(session)
+            service = AgentServiceV2(
+                provider,
+                registry,
+                ToolExecutor(registry, permission_mode=PermissionMode.READ_ONLY),
+                SessionRepository(session),
+                RunRepository(session),
+                EventBus(),
+                memory_service=StaticLongTermMemory(),
+                memory_job_repo=jobs,
+            )
+            service.graph = CapturingGraph()
+
+            enqueue = jobs.enqueue
+
+            async def fail_after_enqueue(**kwargs):
+                await enqueue(**kwargs)
+                raise RuntimeError("queue unavailable")
+
+            with patch.object(
+                jobs,
+                "enqueue",
+                new=fail_after_enqueue,
+            ):
+                result = await service.execute(
+                    RunRequest(
+                        workspace_path=tmp_path,
+                        user_message="Complete despite queue failure.",
+                        workspace_id="workspace-a",
+                    )
+                )
+
+            assert result.status is RunStatus.COMPLETED
+            persisted = await RunRepository(session).get(result.run_id)
+            assert persisted is not None
+            assert persisted.status is RunStatus.COMPLETED
+            assert persisted.result == "Done"
+            assert await jobs.list_recent() == []
+            await session.commit()
     finally:
         await db.close()
 
@@ -826,6 +1144,17 @@ def test_large_tool_result_is_recoverable_through_bounded_reader(
         tool_call_id="call-1",
     )
     assert original in "".join(pages)
+    artifact_path = next(
+        store._session_directory("session-1").glob(f"{artifact_id}.json")
+    )
+    artifact_path.write_text("corrupted", encoding="utf-8")
+    with pytest.raises(ValueError, match="integrity check failed"):
+        store.read(
+            session_id="session-1",
+            artifact_id=artifact_id,
+            offset=0,
+            limit=100,
+        )
 
 
 @pytest.mark.asyncio
@@ -875,6 +1204,49 @@ async def test_extraction_is_idempotent_and_removes_staging_vectors(
         assert memories[0].status is MemoryStatus.CANDIDATE
         assert "pytest" in memories[0].content
         assert backend.deleted
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_extraction_job_recovers_interrupted_attempts_and_caps_retries(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "extraction-recovery.db")
+    await db.initialize()
+    await _seed_database(db)
+    try:
+        async with db.get_session() as session:
+            jobs = MemoryJobRepository(session)
+            queued = await jobs.enqueue(
+                workspace_id="workspace-a",
+                session_id="session-a",
+                run_id="run-a",
+            )
+            first = await jobs.claim_next()
+            assert first is not None and first.attempts == 1
+
+            assert await jobs.recover_stale(older_than_seconds=-1) == 1
+            second = await jobs.claim_next()
+            assert second is not None and second.attempts == 2
+            await jobs.fail(second.id, "temporary provider failure")
+            awaiting_retry = await jobs.get(queued.id)
+            assert awaiting_retry is not None
+            assert awaiting_retry.status is MemoryJobStatus.PENDING
+
+            third = await jobs.claim_next()
+            assert third is not None and third.attempts == 3
+            assert await jobs.recover_stale(older_than_seconds=-1) == 1
+            exhausted = await jobs.get(queued.id)
+            assert exhausted is not None
+            assert exhausted.status is MemoryJobStatus.FAILED
+            assert "final allowed attempt" in exhausted.error
+
+            retried = await jobs.retry(queued.id)
+            assert retried is not None
+            assert retried.status is MemoryJobStatus.PENDING
+            assert retried.attempts == 0
+            await session.commit()
     finally:
         await db.close()
 

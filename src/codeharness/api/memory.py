@@ -144,11 +144,17 @@ def make_memory_router(
             await session.flush()
             if settings.enabled:
                 try:
-                    await build_memory_runtime(
+                    runtime = await build_memory_runtime(
                         session,
                         Path(get_data_dir()),
                         require_enabled=True,
                     )
+                    if runtime.config is not None:
+                        await MemoryRepository(
+                            session
+                        ).reset_verified_for_embedding(
+                            runtime.config.embedding_fingerprint
+                        )
                 except MemoryConfigurationError as error:
                     await session.rollback()
                     raise HTTPException(

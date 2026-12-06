@@ -1,5 +1,6 @@
 """Persistence for long-term memories, extraction jobs and context snapshots."""
 import json
+import logging
 import uuid
 from datetime import datetime, timedelta
 
@@ -24,6 +25,8 @@ from codeharness.infrastructure.tables import (
     RunTable,
     SessionTable,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _load_string_list(value: str | None) -> list[str]:
@@ -266,6 +269,31 @@ class MemoryRepository:
             .values(last_accessed_at=accessed_at)
         )
 
+    async def reset_verified_for_embedding(
+        self,
+        embedding_fingerprint: str,
+    ) -> int:
+        """Return memories in older vector spaces to the approval queue."""
+        result = await self._session.execute(
+            update(MemoryTable)
+            .where(
+                MemoryTable.status == MemoryStatus.VERIFIED.value,
+                or_(
+                    MemoryTable.embedding_fingerprint.is_(None),
+                    MemoryTable.embedding_fingerprint
+                    != embedding_fingerprint,
+                ),
+            )
+            .values(
+                status=MemoryStatus.CANDIDATE.value,
+                backend_id=None,
+                embedding_fingerprint=None,
+                updated_at=datetime.utcnow(),
+                version=MemoryTable.version + 1,
+            )
+        )
+        return result.rowcount
+
     async def metrics(
         self,
         *,
@@ -507,13 +535,50 @@ class MemoryJobRepository:
         await self._session.flush()
         return _job_from_row(row)
 
+    async def enqueue_best_effort(
+        self,
+        *,
+        workspace_id: str,
+        session_id: str,
+        run_id: str,
+    ) -> MemoryJob | None:
+        """Queue extraction without allowing queue failures to fail the run."""
+        try:
+            async with self._session.begin_nested():
+                return await self.enqueue(
+                    workspace_id=workspace_id,
+                    session_id=session_id,
+                    run_id=run_id,
+                )
+        except Exception:
+            logger.exception(
+                "Failed to enqueue memory extraction for run %s",
+                run_id,
+            )
+            return None
+
     async def recover_stale(self, *, older_than_seconds: int = 300) -> int:
         cutoff = datetime.utcnow() - timedelta(seconds=older_than_seconds)
-        result = await self._session.execute(
+        failed = await self._session.execute(
             update(MemoryJobTable)
             .where(
                 MemoryJobTable.status == MemoryJobStatus.PROCESSING.value,
                 MemoryJobTable.locked_at < cutoff,
+                MemoryJobTable.attempts >= MemoryJobTable.max_attempts,
+            )
+            .values(
+                status=MemoryJobStatus.FAILED.value,
+                locked_at=None,
+                updated_at=datetime.utcnow(),
+                error="Extraction interrupted after the final allowed attempt",
+            )
+        )
+        recovered = await self._session.execute(
+            update(MemoryJobTable)
+            .where(
+                MemoryJobTable.status == MemoryJobStatus.PROCESSING.value,
+                MemoryJobTable.locked_at < cutoff,
+                MemoryJobTable.attempts < MemoryJobTable.max_attempts,
             )
             .values(
                 status=MemoryJobStatus.PENDING.value,
@@ -522,7 +587,7 @@ class MemoryJobRepository:
                 error="Recovered an interrupted extraction job",
             )
         )
-        return result.rowcount
+        return failed.rowcount + recovered.rowcount
 
     async def claim_next(self) -> MemoryJob | None:
         row = await self._session.scalar(

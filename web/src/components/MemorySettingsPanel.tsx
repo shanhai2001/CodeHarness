@@ -500,7 +500,7 @@ export default function MemorySettingsPanel({
             <h4 className="text-sm font-semibold">Embedding 与提取模型</h4>
             <p className="mt-0.5 text-xs leading-5 text-[#777]">
               使用数据库中的模型供应商配置。Embedding
-              模型变化会使用独立向量空间，避免混用维度。
+              模型或维度变化会使用独立向量空间，并让已确认记忆回到待确认状态，避免混用维度。
             </p>
           </div>
         </div>
