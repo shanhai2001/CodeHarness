@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Menu, X, PanelLeftClose, Home, Folder, Search, Share2, MoreHorizontal, Settings2 } from 'lucide-react';
+import { Menu, X, PanelLeftClose, Home, Folder, Search, Share2, MoreHorizontal, Settings } from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
 import { useAppStore } from './store';
 import WorkspaceSelector from './components/WorkspaceSelector';
 import ChatContainer from './components/ChatContainer';
 import SearchDialog from './components/SearchDialog';
 import SettingsDialog from './components/SettingsDialog';
+import { applyTheme, getInitialTheme, type Theme } from './theme';
 
 const queryClient = new QueryClient();
 
@@ -14,6 +15,7 @@ function AppContent() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [copyStatus, setCopyStatus] = useState<'success' | 'error' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -44,6 +46,10 @@ function AppContent() {
     const timer = setTimeout(() => setCopyStatus(null), 3000);
     return () => clearTimeout(timer);
   }, [copyStatus]);
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
 
   const copyConversation = async () => {
     setCopyStatus(null);
@@ -91,13 +97,13 @@ function AppContent() {
         </div>
         <div className="flex flex-col items-center gap-2">
           <button ref={settingsButtonRef} onClick={(event) => openSettings(event.currentTarget)} aria-label="设置" title="设置" aria-haspopup="dialog" aria-expanded={settingsOpen} className="flex h-9 w-9 items-center justify-center rounded-xl text-[#666] transition-colors hover:bg-[#ececec] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]">
-            <Settings2 size={18} />
+            <Settings size={18} />
           </button>
           <div className="h-8 w-8 rounded-full bg-[#e5e5e5] flex items-center justify-center text-xs font-medium" aria-label="CodeHarness">CH</div>
         </div>
       </div>
       {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
-      {settingsOpen && <SettingsDialog onClose={closeSettings} />}
+      {settingsOpen && <SettingsDialog onClose={closeSettings} theme={theme} onThemeChange={setTheme} />}
       {/* Left Sidebar */}
       {isSidebarOpen && <button aria-label="Close sidebar" onClick={toggleSidebar} className="fixed inset-0 bg-black/30 z-20 sm:hidden" />}
       <div
@@ -190,7 +196,7 @@ function AppContent() {
                     }}
                     className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[#f1f1f1]"
                   >
-                    <Settings2 size={16} />
+                    <Settings size={16} />
                     设置
                   </button>
                 </div>

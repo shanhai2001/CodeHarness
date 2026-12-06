@@ -9,6 +9,7 @@
 
 ## Web 前端
 
+- [浅色与深色主题](light-dark-theme.md) - 渲染前应用主题、浏览器持久化与固定 Tailwind 颜色的深色覆盖
 - [嵌套原生 Dialog 的 Escape 与焦点](nested-dialog-escape-focus.md) - 阻止子弹窗关闭事件误触外层，并按真实触发入口恢复焦点
 - [大量模型的选择菜单滚动](model-menu-overflow-scroll.md) - 弹出菜单需要限制高度并让选项区独立滚动
 - [无项目会话与 SQLite 迁移](standalone-chat-migration.md) - 会话可不绑定工作空间时的持久化兼容

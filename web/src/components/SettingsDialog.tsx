@@ -9,16 +9,18 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
+  Moon,
   Pencil,
   Plus,
   RefreshCw,
   Search,
   Server,
-  Settings2,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Star,
+  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -40,6 +42,7 @@ import type {
   ProviderMutation,
   ProviderPreset,
 } from '../types';
+import type { Theme } from '../theme';
 
 type Section = 'general' | 'providers';
 type Notice = { kind: 'success' | 'error'; text: string } | null;
@@ -135,7 +138,25 @@ function ModelMetadataBadges({ model }: { model: ConfiguredModel }) {
   </>;
 }
 
-export default function SettingsDialog({ onClose }: { onClose: () => void }) {
+const themeOptions = [
+  { value: 'light', label: '浅色', description: '明亮界面', icon: Sun },
+  { value: 'dark', label: '深色', description: '低光界面', icon: Moon },
+] as const satisfies ReadonlyArray<{
+  value: Theme;
+  label: string;
+  description: string;
+  icon: typeof Sun;
+}>;
+
+export default function SettingsDialog({
+  onClose,
+  theme,
+  onThemeChange,
+}: {
+  onClose: () => void;
+  theme: Theme;
+  onThemeChange: (theme: Theme) => void;
+}) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const formDialogRef = useRef<HTMLDialogElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -446,7 +467,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
       <div className="flex h-full min-h-0 flex-col sm:flex-row">
         <aside className="flex shrink-0 flex-col border-b border-[#ececea] bg-[#f7f7f5] sm:w-[252px] sm:border-b-0 sm:border-r">
           <div className="flex items-center justify-between px-4 pb-3 pt-4 sm:pb-4">
-            <div className="flex items-center gap-2.5"><Settings2 size={18} aria-hidden="true" /><h2 id="settings-title" className="text-[15px] font-semibold">设置</h2></div>
+            <div className="flex items-center gap-2.5"><Settings size={18} aria-hidden="true" /><h2 id="settings-title" className="text-[15px] font-semibold">设置</h2></div>
             <button type="button" onClick={onClose} aria-label="关闭设置" className="rounded-lg p-2 text-[#777] hover:bg-[#eaeae6] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#666]"><X size={17} /></button>
           </div>
           <nav aria-label="设置分类" className="flex gap-1.5 overflow-x-auto px-3 pb-3 sm:block sm:space-y-1 sm:overflow-visible">
@@ -477,11 +498,42 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <h3 id="general-settings-title" className="text-xl font-semibold tracking-tight">通用</h3>
                   <p className="mt-1 text-sm leading-6 text-[#777]">管理 CodeHarness 的应用级设置。</p>
                 </div>
-                <div className="mt-6 rounded-2xl border border-[#e6e6e2] bg-[#fbfbfa] px-6 py-10 text-center sm:px-10 sm:py-14">
-                  <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#f0f0ed] text-[#666]"><SlidersHorizontal size={22} aria-hidden="true" /></span>
-                  <h4 className="mt-4 text-base font-semibold">通用设置尚未提供</h4>
-                  <p className="mx-auto mt-1.5 max-w-sm text-sm leading-6 text-[#777]">这里会放置界面、会话或其他应用级配置。模型供应商已作为独立分类管理。</p>
-                  <button type="button" onClick={() => setSection('providers')} className={`${secondaryButtonClass} mt-5`}><Server size={15} />前往模型供应商</button>
+                <div className="theme-setting-card mt-6 rounded-2xl border border-[#e6e6e2] p-4 sm:p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="theme-setting-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+                      {theme === 'dark' ? <Moon size={19} aria-hidden="true" /> : <Sun size={19} aria-hidden="true" />}
+                    </span>
+                    <div className="min-w-0">
+                      <h4 className="text-base font-semibold">切换主题</h4>
+                      <p className="mt-0.5 text-sm leading-6 text-[#777]">选择 CodeHarness 的界面外观。</p>
+                    </div>
+                  </div>
+                  <div className="mt-4 grid grid-cols-2 gap-2" role="radiogroup" aria-label="主题">
+                    {themeOptions.map((option) => {
+                      const Icon = option.icon;
+                      const selected = theme === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => onThemeChange(option.value)}
+                          className="theme-option flex min-w-0 items-center gap-3 rounded-xl border px-3 py-3 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]"
+                        >
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#f0f0ed] text-[#555]">
+                            <Icon size={17} aria-hidden="true" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-sm font-medium">{option.label}</span>
+                            <span className="mt-0.5 block truncate text-xs text-[#888]">{option.description}</span>
+                          </span>
+                          <Check size={16} className={selected ? 'shrink-0 opacity-100' : 'shrink-0 opacity-0'} aria-hidden="true" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-3 text-xs leading-5 text-[#888]">主题偏好会保存在当前浏览器。</p>
                 </div>
               </section>
             ) : settings.isError ? (
