@@ -24,6 +24,18 @@ class OpenAIProvider:
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         self.model = model
 
+    def supported_reasoning_controls(self) -> set[str]:
+        """
+        Return supported reasoning control types.
+
+        OpenAI Chat Completions API supports effort-based reasoning control
+        via the reasoning_effort parameter.
+
+        Returns:
+            {"effort"} - Only effort levels are supported
+        """
+        return {"effort"}
+
     async def generate(
         self,
         messages: list[ModelMessage],

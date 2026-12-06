@@ -77,3 +77,14 @@ class ModelProvider(Protocol):
             Content chunks
         """
         ...
+
+    def supported_reasoning_controls(self) -> set[str]:
+        """
+        Return supported reasoning control types.
+
+        Returns:
+            Set of control types: {"effort", "toggle"}
+            - "effort": Supports effort levels (low, medium, high, etc.)
+            - "toggle": Supports on/off toggle
+        """
+        ...
