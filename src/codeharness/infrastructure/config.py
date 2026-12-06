@@ -1,9 +1,50 @@
 """Configuration management for CodeHarness."""
+import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class ModelCapabilityOverride(BaseModel):
+    """User-configured override for model capabilities."""
+
+    provider_id: str = Field(min_length=1, max_length=100, description="Provider identifier (e.g., 'openai')")
+    model_id: str = Field(min_length=1, max_length=200, description="Model identifier (e.g., 'gpt-4o')")
+    reasoning_options: list[str] | None = Field(
+        default=None,
+        description="Override reasoning options. None=disable control, []=show but empty, ['low','high']=specific levels"
+    )
+    default_reasoning: str | None = Field(default=None, description="Default reasoning level for this model")
+
+    @field_validator("reasoning_options")
+    @classmethod
+    def unique_options(cls, value):
+        if value is not None and len(value) != len(set(value)):
+            raise ValueError("Reasoning options must be unique")
+        return value
+
+
+class ModelChoice(BaseModel):
+    """A configured model and the reasoning levels supported by its provider."""
+
+    id: str = Field(min_length=1, max_length=200)
+    reasoning_efforts: list[Literal["low", "medium", "high", "xhigh"]] = Field(default_factory=list)
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value):
+        if value != value.strip() or not value.strip():
+            raise ValueError("Model ID must not contain surrounding whitespace")
+        return value
+
+    @field_validator("reasoning_efforts")
+    @classmethod
+    def unique_efforts(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("Reasoning levels must be unique")
+        return value
 
 
 class ModelConfig(BaseSettings):
@@ -15,9 +56,64 @@ class ModelConfig(BaseSettings):
         default="https://api.openai.com/v1", description="Base URL for API endpoint"
     )
     model: str = Field(default="gpt-4o", description="Model name to use")
+    choices: list[ModelChoice] = Field(default_factory=list, description="Selectable models and supported reasoning levels")
+    capability_overrides: list[ModelCapabilityOverride] = Field(
+        default_factory=list,
+        description="User overrides for model capabilities from Models.dev"
+    )
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Sampling temperature")
     max_tokens: int | None = Field(default=None, description="Maximum tokens in response")
     timeout: int = Field(default=60, description="Request timeout in seconds")
+
+    @field_validator("choices")
+    @classmethod
+    def unique_choices(cls, value):
+        if len(value) != len({item.id for item in value}):
+            raise ValueError("Model IDs must be unique")
+        return value
+
+    @field_validator("capability_overrides")
+    @classmethod
+    def unique_overrides(cls, value):
+        keys = [f"{item.provider_id}:{item.model_id}" for item in value]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Capability overrides must have unique provider:model combinations")
+        return value
+
+    @model_validator(mode='after')
+    def apply_bailian_fallback(self) -> 'ModelConfig':
+        """
+        Apply bailian_* environment variables as fallback when CODEHARNESS_MODEL__* not set.
+
+        Uses model_fields_set to determine if a field was explicitly provided.
+        If explicit CODEHARNESS_MODEL__* variables are set (even to default values),
+        they take precedence. Otherwise, falls back to bailian_api_key, bailian_api_url,
+        bailian_model. If neither is set, uses default values.
+
+        This correctly handles:
+        - Explicit default values (not overridden)
+        - Explicit empty strings (not overridden)
+        - Unset fields (use bailian fallback)
+        """
+        # Apply bailian_api_key fallback only if api_key was not explicitly set
+        if 'api_key' not in self.model_fields_set:
+            bailian_api_key = os.environ.get("bailian_api_key")
+            if bailian_api_key:
+                self.api_key = bailian_api_key
+
+        # Apply bailian_api_url fallback only if base_url was not explicitly set
+        if 'base_url' not in self.model_fields_set:
+            bailian_api_url = os.environ.get("bailian_api_url")
+            if bailian_api_url:
+                self.base_url = bailian_api_url
+
+        # Apply bailian_model fallback only if model was not explicitly set
+        if 'model' not in self.model_fields_set:
+            bailian_model = os.environ.get("bailian_model")
+            if bailian_model:
+                self.model = bailian_model
+
+        return self
 
 
 class WorkspaceConfig(BaseSettings):
