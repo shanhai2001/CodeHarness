@@ -6,7 +6,6 @@ import { useSessionMessages } from '../hooks/useApi';
 import { useAgentConversation } from '../hooks/useAgentConversation';
 import { getModelOptions } from '../services/api';
 import MessageList from './MessageList';
-import RunStatus from './RunStatus';
 import QuestionDialog from './QuestionDialog';
 import ComposerSettings from './ComposerSettings';
 import type { AgentMode, Message, ReasoningEffort } from '../types';
@@ -239,11 +238,12 @@ export default function ChatContainer() {
           submitting={agent.answerPending}
         />
       )}
-      {isLoading && (
+      {isLoading && (agent.unknown || agent.question) && (
         <div className="border-b p-2 bg-gray-50">
           <div className="max-w-[768px] mx-auto flex items-center justify-between gap-2">
-            {agent.unknown ? <span role="status" className="text-sm text-amber-800">运行状态未知</span> :
-              agent.question ? <span role="status" className="text-sm">等待回答</span> : <RunStatus status="running" />}
+            {agent.unknown
+              ? <span role="status" className="text-sm text-amber-800">运行状态未知</span>
+              : <span role="status" className="text-sm">等待回答</span>}
             <div className="flex items-center gap-2">
               {agent.unknown && <button type="button" onClick={agent.check} className="text-sm underline">检查状态</button>}
               {agent.unknown && agent.tracked && <button type="button" onClick={agent.recover} className="text-sm underline">尝试安全恢复</button>}
