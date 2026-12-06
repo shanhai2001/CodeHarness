@@ -31,12 +31,14 @@ function ChoiceMenu({ label, value, options, disabled, onChange }: { label: stri
     <button type="button" aria-label={label} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)} className={triggerClass}>
       <span className="truncate">{selected?.label || value || label}</span><ChevronDown size={14} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
     </button>
-    {open && <div role="menu" aria-label={label} className={panelClass}>
-      <p className="px-3 pb-1 pt-2 text-[11px] font-medium text-[#999]">{label}</p>
-      {options.map((option) => <button key={option.id} type="button" role="menuitemradio" aria-checked={option.id === value} onClick={() => { onChange(option.id); setOpen(false); }} className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[#f5f5f4] focus-visible:bg-[#f5f5f4] focus-visible:outline-none">
-        <span className="min-w-0"><span className="block truncate text-sm text-[#252525]">{option.label}</span>{option.description && <span className="mt-0.5 block text-xs text-[#888]">{option.description}</span>}</span>
-        {option.id === value && <Check size={16} className="shrink-0 text-[#292929]" aria-hidden="true" />}
-      </button>)}
+    {open && <div role="menu" aria-label={label} className={`${panelClass} flex max-h-[min(60vh,25rem)] flex-col overflow-hidden p-0`}>
+      <p className="shrink-0 px-4 pb-1 pt-3 text-[11px] font-medium text-[#999]">{label}</p>
+      <div className="min-h-0 overflow-y-auto overscroll-contain p-1.5">
+        {options.map((option) => <button key={option.id} type="button" role="menuitemradio" aria-checked={option.id === value} onClick={() => { onChange(option.id); setOpen(false); }} className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[#f5f5f4] focus-visible:bg-[#f5f5f4] focus-visible:outline-none">
+          <span className="min-w-0"><span className="block truncate text-sm text-[#252525]">{option.label}</span>{option.description && <span className="mt-0.5 block text-xs text-[#888]">{option.description}</span>}</span>
+          {option.id === value && <Check size={16} className="shrink-0 text-[#292929]" aria-hidden="true" />}
+        </button>)}
+      </div>
     </div>}
   </div>;
 }
