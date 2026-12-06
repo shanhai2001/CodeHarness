@@ -46,8 +46,6 @@ async def test_provider_settings_crud_discovery_and_secret_redaction(tmp_path, m
     app.include_router(
         make_agent_router(
             lambda: db,
-            lambda: None,
-            lambda: None,
             lambda: tmp_path,
         )
     )
@@ -144,8 +142,6 @@ async def test_managed_model_run_is_bound_to_provider_configuration(tmp_path, mo
     app.include_router(
         make_agent_router(
             lambda: db,
-            lambda: None,
-            lambda: None,
             lambda: tmp_path,
         )
     )
@@ -406,8 +402,6 @@ async def test_unknown_metadata_refresh_preserves_confirmed_capabilities(tmp_pat
     app.include_router(
         make_agent_router(
             lambda: db,
-            lambda: None,
-            lambda: None,
             lambda: tmp_path,
         )
     )

@@ -343,7 +343,7 @@ async def test_no_configuration_returns_503(test_workspace, test_db):
             )
 
             assert response.status_code == 503
-            assert response.json()["detail"] == "Agent execution is not configured"
+            assert response.json()["detail"] == "请先在设置中添加并启用供应商和模型"
 
             # Verify no database records created
             async with test_db.get_session() as session:

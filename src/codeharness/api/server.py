@@ -1,30 +1,28 @@
 """FastAPI service for CodeHarness."""
-import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import AsyncIterator
 import uuid
 import logging
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 import uvicorn
 
 from codeharness.agent.model import ModelMessage, ModelProvider
-from codeharness.agent.models_dev_client import ModelsDevClient
-from codeharness.agent.openai_provider import OpenAIProvider
-from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
-from codeharness.infrastructure.config import CodeHarnessConfig
+from codeharness.agent.provider_service import create_runtime_provider
+from codeharness.infrastructure.credentials import LocalCredentialStore
 from codeharness.infrastructure.database import Database
 from codeharness.infrastructure.models import PermissionMode, RunStatus, Session, Run, Workspace
 from codeharness.infrastructure.repositories import (
+    ModelConfigurationRepository,
+    ProviderRepository,
     RunRepository,
     SessionRepository,
     WorkspaceRepository,
 )
+from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
 from codeharness.workspace.filesystem import FileSystem
 
 logger = logging.getLogger(__name__)
@@ -100,6 +98,7 @@ class ServiceConfig(BaseModel):
 
     host: str = "127.0.0.1"
     port: int = 8888
+    data_dir: str = "~/.codeharness"
     database_path: str = "~/.codeharness/app.db"
     max_concurrent_runs: int = 1
 
@@ -107,51 +106,62 @@ class ServiceConfig(BaseModel):
 # Global state
 service_config: ServiceConfig | None = None
 database: Database | None = None
-agent_service: AgentServiceV2 | None = None
 model_provider: ModelProvider | None = None
-app_config: CodeHarnessConfig | None = None
+app_config: object | None = None
+
+
+def configured_data_dir() -> Path:
+    """Return the local data directory without loading legacy model settings."""
+    config = service_config or ServiceConfig()
+    return Path(config.data_dir).expanduser()
+
+
+async def default_database_model():
+    """Resolve the default runtime model exclusively from database configuration."""
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+    async with database.get_session() as session:
+        model = await ModelConfigurationRepository(session).get_default()
+        provider = (
+            await ProviderRepository(session).get(model.provider_id)
+            if model is not None
+            else None
+        )
+    if model is None or provider is None or not provider.enabled:
+        return None
+    stored = LocalCredentialStore(configured_data_dir()).get(provider.id)
+    if provider.auth_type == "bearer" and not stored["api_key"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{provider.name} 尚未配置 API Key",
+        )
+    provider_runtime = create_runtime_provider(
+        provider,
+        stored["api_key"],
+        stored["headers"],
+        model.model_id,
+    )
+    return provider_runtime, model
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup/shutdown."""
-    global database, agent_service, model_provider, app_config
+    global database, model_provider, app_config
 
     config = service_config or ServiceConfig()
     db_path = Path(config.database_path).expanduser()
     db_path.parent.mkdir(parents=True, exist_ok=True)
     database = Database(db_path)
     await database.initialize()
-
-    capability_task = None
-    # Try to load configuration for model provider
-    try:
-        app_config = CodeHarnessConfig()
-        # Only initialize provider if API key is configured
-        if app_config.model.api_key:
-            model_provider = OpenAIProvider(
-                api_key=app_config.model.api_key,
-                base_url=app_config.model.base_url,
-                model=app_config.model.model,
-                provider_id=app_config.model.provider,
-            )
-            capability_task = asyncio.create_task(
-                ModelsDevClient(app_config.data_dir).ensure_models(app_config.model.provider, list(dict.fromkeys([app_config.model.model, *(choice.id for choice in app_config.model.choices)])))
-            )
-            logger.info("Model provider initialized successfully")
-        else:
-            logger.warning("No API key configured, conversation endpoint will be unavailable")
-    except Exception as e:
-        logger.warning(f"Failed to initialize model provider: {e}")
-        app_config = None
-        model_provider = None
+    # Web model execution is configured exclusively from model_providers and
+    # configured_models. Environment-backed model settings are intentionally ignored.
+    model_provider = None
+    app_config = None
 
     try:
         yield
     finally:
-        if capability_task is not None:
-            capability_task.cancel()
-            await asyncio.gather(capability_task, return_exceptions=True)
         await database.close()
         database = None
         model_provider = None
@@ -166,9 +176,9 @@ app = FastAPI(
 )
 
 from codeharness.api.agent_runs import make_agent_router
-app.include_router(make_agent_router(lambda: database, lambda: model_provider, lambda: app_config.model if app_config else None, lambda: getattr(app_config, "data_dir", Path.home() / ".codeharness")))
+app.include_router(make_agent_router(lambda: database, configured_data_dir))
 from codeharness.api.settings import make_settings_router
-app.include_router(make_settings_router(lambda: database, lambda: getattr(app_config, "data_dir", Path.home() / ".codeharness")))
+app.include_router(make_settings_router(lambda: database, configured_data_dir))
 
 
 # Workspace endpoints
@@ -370,7 +380,7 @@ async def list_session_messages(workspace_id: str, session_id: str):
 
 
 @app.post("/api/workspaces/{workspace_id}/runs", response_model=RunResponse)
-async def create_run(workspace_id: str, request: CreateRunRequest, background_tasks: BackgroundTasks):
+async def create_run(workspace_id: str, request: CreateRunRequest):
     workspace_id = None if workspace_id == "-" else workspace_id
     """Create and execute a new run synchronously."""
     if not database:
@@ -387,9 +397,33 @@ async def create_run(workspace_id: str, request: CreateRunRequest, background_ta
             if not workspace:
                 raise HTTPException(status_code=404, detail="Workspace not found")
 
-        # Check if model provider is configured (after workspace verification)
-        if not model_provider or not app_config:
-            raise HTTPException(status_code=503, detail="Agent execution is not configured")
+        # Resolve execution from the current database-backed model configuration.
+        binding = (
+            await default_database_model()
+            if model_provider is None and isinstance(database, Database)
+            else None
+        )
+        if binding is not None:
+            runtime_provider, configured_model = binding
+            selected_model = configured_model.model_id
+            provider_config_id = configured_model.id
+            permission_mode = (
+                workspace.permission_mode
+                if workspace_id is not None and workspace is not None
+                else PermissionMode.READ_ONLY
+            )
+        elif model_provider is not None:
+            # Compatibility for isolated tests that inject a runtime provider.
+            # Production startup never populates this fallback from environment data.
+            runtime_provider = model_provider
+            selected_model = getattr(model_provider, "model", None)
+            provider_config_id = None
+            permission_mode = PermissionMode.READ_ONLY
+        else:
+            raise HTTPException(
+                status_code=503,
+                detail="请先在设置中添加并启用供应商和模型",
+            )
 
         # Handle session - either use existing or create new
         session: Session
@@ -438,6 +472,14 @@ async def create_run(workspace_id: str, request: CreateRunRequest, background_ta
             updated_at=now,
         )
         await run_repo.create(run)
+        await AgentRunRepository(db_session).create(
+            run_id,
+            permission_mode,
+            selected_model,
+            None,
+            False,
+            provider_config_id,
+        )
         await db_session.commit()  # Commit before model call
 
         # Now call the model
@@ -457,11 +499,9 @@ async def create_run(workspace_id: str, request: CreateRunRequest, background_ta
             messages.append(ModelMessage(role="user", content=request.user_message))
 
             # Call model
-            response = await model_provider.generate(
+            response = await runtime_provider.generate(
                 messages=messages,
                 tools=None,  # No tools in this initial chain
-                temperature=app_config.model.temperature,
-                max_tokens=app_config.model.max_tokens,
             )
 
             # Update run with result

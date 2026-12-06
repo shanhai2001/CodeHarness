@@ -390,7 +390,7 @@ def test_create_run_reports_unconfigured_service(client):
             )
 
     assert response.status_code == 503
-    assert response.json()["detail"] == "Agent execution is not configured"
+    assert response.json()["detail"] == "请先在设置中添加并启用供应商和模型"
 
 
 def test_create_run_workspace_not_found(client):

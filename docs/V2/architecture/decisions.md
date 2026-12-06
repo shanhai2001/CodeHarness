@@ -358,6 +358,8 @@ OpenAI 兼容接口不必来自 OpenAI。未显式指定供应商时，已知的
 
 供应商连接保存在 `model_providers`，模型配置保存在 `configured_models`，密钥和敏感请求头只写入本机权限受限的凭据文件。每次 Agent 运行保存具体的 `provider_config_id`，恢复时使用同一连接与模型配置，不能只按模型 ID 重新选择供应商。
 
+Web 服务只从上述两张表解析模型：设置页、`/api/model-options`、新 Agent 运行、旧同步运行与恢复使用同一数据源。服务启动不读取 `ModelConfig`，数据库没有启用模型时模型选项为空且运行被拒绝；缺少 `provider_config_id` 的旧运行不会回退到 `bailian_*` 或 `CODEHARNESS_MODEL__*`。CLI 自身的配置解析不属于 Web 运行路径。
+
 模型目录仅在用户保存供应商、手动添加模型或显式刷新时请求 `/models`，不设置定时拉取。目录发现只发出无推理的模型列表请求；Models.dev 元数据优先 V2，失败后回退 V1。刷新未命中时保留已经确认的思考档位和模型元数据，避免临时网络失败造成能力退化。
 
 删除供应商或模型前检查 `CREATED`、`RUNNING`、`WAITING_USER` 运行；存在引用时返回 HTTP 409，防止进行中的运行失去恢复配置。

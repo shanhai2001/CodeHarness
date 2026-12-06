@@ -3,7 +3,6 @@ import asyncio
 import sys
 import uuid
 from datetime import datetime
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -12,17 +11,83 @@ import pytest
 from codeharness.agent.model import ModelResponse
 from codeharness.api import server
 from codeharness.infrastructure.database import Database
-from codeharness.infrastructure.config import ModelChoice, ModelConfig
+from codeharness.infrastructure.models import (
+    ConfiguredModel,
+    ModelProvider,
+    PermissionMode,
+    Run,
+    RunStatus,
+    Session,
+)
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
 from codeharness.infrastructure.repositories.durable_tool_execution import DurableToolExecutionRepository
-from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
-from codeharness.infrastructure.repositories import RunRepository, SessionRepository
+from codeharness.infrastructure.repositories import (
+    ModelConfigurationRepository,
+    ProviderRepository,
+    RunRepository,
+    SessionRepository,
+)
+
+
+async def configure_models(
+    db: Database,
+    models: list[dict],
+    *,
+    metadata_provider_id: str = "openai",
+) -> list[str]:
+    """Persist one provider and enabled models for web runtime tests."""
+    now = datetime.utcnow()
+    provider_id = "provider-test"
+    async with db.get_session() as session:
+        await ProviderRepository(session).create(
+            ModelProvider(
+                id=provider_id,
+                name="测试供应商",
+                base_url="https://example.test/v1",
+                api_format="openai-chat",
+                auth_type="none",
+                metadata_provider_id=metadata_provider_id,
+                enabled=True,
+                preset_id=None,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        configuration_ids = []
+        for index, values in enumerate(models):
+            configuration_id = f"configured-{index}-{uuid.uuid4()}"
+            await ModelConfigurationRepository(session).create(
+                ConfiguredModel(
+                    id=configuration_id,
+                    provider_id=provider_id,
+                    model_id=values["model_id"],
+                    display_name=values.get("display_name", values["model_id"]),
+                    enabled=True,
+                    origin="manual",
+                    availability="available",
+                    is_default=values.get("is_default", index == 0),
+                    reasoning_supported=values.get("reasoning_supported"),
+                    reasoning_options=values.get("reasoning_options"),
+                    reasoning_default=values.get("reasoning_default"),
+                    metadata=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            configuration_ids.append(configuration_id)
+        await session.commit()
+    return configuration_ids
 
 
 class QuestionThenWrite:
+    model = "model-a"
+
     def __init__(self):
         self.calls = 0
         self.messages = []
+
+    def with_options(self, model, effort, omit_temperature=False):
+        return self
 
     async def stream_response(self, messages, tools=None, **kwargs):
         self.calls += 1
@@ -37,8 +102,13 @@ class QuestionThenWrite:
 
 
 class WriteThenFinish:
+    model = "model-a"
+
     def __init__(self):
         self.calls = 0
+
+    def with_options(self, model, effort, omit_temperature=False):
+        return self
 
     async def stream_response(self, messages, tools=None, **kwargs):
         self.calls += 1
@@ -50,8 +120,13 @@ class WriteThenFinish:
 
 
 class SlowProvider:
+    model = "model-a"
+
     def __init__(self):
         self.started = asyncio.Event()
+
+    def with_options(self, model, effort, omit_temperature=False):
+        return self
 
     async def stream_response(self, messages, tools=None, **kwargs):
         self.started.set()
@@ -78,21 +153,89 @@ class SelectableProvider:
             yield ModelResponse(content="Done", tool_calls=None, usage=None, finish_reason="stop")
 
 
+class SyncProvider:
+    model = "model-a"
+
+    async def generate(self, messages, tools=None, **kwargs):
+        return ModelResponse(
+            content="database response",
+            tool_calls=None,
+            usage=None,
+            finish_reason="stop",
+        )
+
+
+@pytest.mark.asyncio
+async def test_legacy_sync_run_uses_database_model_binding(tmp_path):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    (configuration_id,) = await configure_models(db, [{"model_id": "model-a"}])
+    try:
+        with (
+            patch.object(server, "database", db),
+            patch.object(server, "model_provider", None),
+            patch.object(server, "create_runtime_provider", return_value=SyncProvider()),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server.app),
+                base_url="http://test",
+            ) as client:
+                response = await client.post(
+                    "/api/workspaces/-/runs",
+                    json={"user_message": "hello"},
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["assistant_message"] == "database response"
+                run_id = response.json()["run_id"]
+        async with db.get_session() as session:
+            settings = await AgentRunRepository(session).model_settings(run_id)
+            assert settings[0] == "model-a"
+            assert settings[3] == configuration_id
+    finally:
+        await db.close()
+
+
 @pytest.mark.asyncio
 async def test_selected_model_and_effort_survive_question_resume(tmp_path):
     db = Database(tmp_path / "app.db")
     await db.initialize()
     calls = []
     provider = SelectableProvider(calls)
-    config = ModelConfig(model="model-a", api_key="test", choices=[
-        ModelChoice(id="model-a"), ModelChoice(id="model-b", reasoning_efforts=["low", "high"]),
-    ])
+    model_a, model_b = await configure_models(
+        db,
+        [
+            {"model_id": "model-a"},
+            {
+                "model_id": "model-b",
+                "reasoning_supported": True,
+                "reasoning_options": [
+                    {"id": "low", "label": "Low"},
+                    {"id": "high", "label": "High"},
+                ],
+            },
+        ],
+    )
     try:
-        with patch.object(server, "database", db), patch.object(server, "model_provider", provider), patch.object(server, "app_config", SimpleNamespace(model=config)):
+        with (
+            patch.object(server, "database", db),
+            patch(
+                "codeharness.api.agent_runs.create_runtime_provider",
+                return_value=provider,
+            ),
+        ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
                 options = (await client.get("/api/model-options")).json()
-                assert options == {"default_model": "model-a", "models": [{"id": "model-a", "provider_id": "openai", "display_name": "model-a"}, {"id": "model-b", "provider_id": "openai", "display_name": "model-b", "reasoning": {"options": [{"id": "low", "label": "Low"}, {"id": "high", "label": "High"}]}}]}
-                payload = {"run_id": str(uuid.uuid4()), "user_message": "go", "model_id": "model-b", "reasoning_effort": "high"}
+                assert options["default_model"] == model_a
+                assert [
+                    (item["id"], item["model_id"])
+                    for item in options["models"]
+                ] == [(model_a, "model-a"), (model_b, "model-b")]
+                payload = {
+                    "run_id": str(uuid.uuid4()),
+                    "user_message": "go",
+                    "model_id": model_b,
+                    "reasoning_effort": "high",
+                }
                 assert (await client.post("/api/workspaces/-/agent-runs", json={**payload, "model_id": "unknown"})).status_code == 400
                 assert (await client.post("/api/workspaces/-/agent-runs", json={**payload, "reasoning_effort": "medium"})).status_code == 400
                 response = await client.post("/api/workspaces/-/agent-runs", json=payload)
@@ -104,8 +247,12 @@ async def test_selected_model_and_effort_survive_question_resume(tmp_path):
                     await asyncio.sleep(.01)
                 assert state["status"] == "WAITING_USER"
                 assert (state["model_id"], state["reasoning_effort"]) == ("model-b", "high")
-                # Existing request IDs remain queryable even if the model is removed from new-run choices.
-                config.choices = [ModelChoice(id="model-a")]
+                # Existing request IDs remain idempotent even if the model is no longer selectable.
+                async with db.get_session() as session:
+                    assert await ModelConfigurationRepository(session).update(
+                        model_b, {"enabled": False}
+                    )
+                    await session.commit()
                 duplicate = await client.post("/api/workspaces/-/agent-runs", json=payload)
                 assert duplicate.status_code == 200
                 assert duplicate.json()["run_id"] == payload["run_id"]
@@ -125,8 +272,15 @@ async def test_web_question_resume_stream_and_read_only(tmp_path):
     db = Database(tmp_path / "data" / "app.db")
     await db.initialize()
     provider = QuestionThenWrite()
+    await configure_models(db, [{"model_id": "model-a"}])
     try:
-        with patch.object(server, "database", db), patch.object(server, "model_provider", provider):
+        with (
+            patch.object(server, "database", db),
+            patch(
+                "codeharness.api.agent_runs.create_runtime_provider",
+                return_value=provider,
+            ),
+        ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
                 workspace = (await client.post("/api/workspaces", json={"root_path": str(tmp_path)})).json()
                 wid = workspace["id"]
@@ -174,8 +328,15 @@ async def test_cancel_stops_in_flight_generation(tmp_path):
     db = Database(tmp_path / "app.db")
     await db.initialize()
     provider = SlowProvider()
+    await configure_models(db, [{"model_id": "model-a"}])
     try:
-        with patch.object(server, "database", db), patch.object(server, "model_provider", provider):
+        with (
+            patch.object(server, "database", db),
+            patch(
+                "codeharness.api.agent_runs.create_runtime_provider",
+                return_value=provider,
+            ),
+        ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
                 run_id = str(uuid.uuid4())
                 response = await client.post("/api/workspaces/-/agent-runs", json={"run_id": run_id, "user_message": "go"})
@@ -196,8 +357,15 @@ async def test_recover_committed_answer_without_replaying_unknown_tool(tmp_path,
     db = Database(tmp_path / "app.db")
     await db.initialize()
     provider = QuestionThenWrite()
+    await configure_models(db, [{"model_id": "model-a"}])
     try:
-        with patch.object(server, "database", db), patch.object(server, "model_provider", provider):
+        with (
+            patch.object(server, "database", db),
+            patch(
+                "codeharness.api.agent_runs.create_runtime_provider",
+                return_value=provider,
+            ),
+        ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
                 run_id = str(uuid.uuid4())
                 base = f"/api/workspaces/-/agent-runs/{run_id}"
@@ -285,7 +453,7 @@ os.close(fd)'''
 
 
 @pytest.mark.asyncio
-async def test_recovery_never_retries_an_unknown_model_call(tmp_path):
+async def test_recovery_refuses_legacy_run_without_database_model_binding(tmp_path):
     db = Database(tmp_path / "app.db")
     await db.initialize()
     provider = QuestionThenWrite()
@@ -303,7 +471,7 @@ async def test_recovery_never_retries_an_unknown_model_call(tmp_path):
                 assert (await client.get(base)).json()["execution_state"] == "unknown"
                 response = await client.post(base + "/recover")
                 assert response.status_code == 409
-                assert "状态未知" in response.json()["detail"]
+                assert "未绑定数据库模型配置" in response.json()["detail"]
                 assert provider.calls == 0
     finally:
         await db.close()
@@ -314,8 +482,15 @@ async def test_automatic_mode_writes_only_in_selected_workspace_and_is_idempoten
     db = Database(tmp_path / "data" / "app.db")
     await db.initialize()
     provider = WriteThenFinish()
+    await configure_models(db, [{"model_id": "model-a"}])
     try:
-        with patch.object(server, "database", db), patch.object(server, "model_provider", provider):
+        with (
+            patch.object(server, "database", db),
+            patch(
+                "codeharness.api.agent_runs.create_runtime_provider",
+                return_value=provider,
+            ),
+        ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
                 workspace = (await client.post("/api/workspaces", json={"root_path": str(tmp_path)})).json()
                 wid = workspace["id"]
@@ -345,25 +520,50 @@ async def test_automatic_mode_writes_only_in_selected_workspace_and_is_idempoten
 
 @pytest.mark.asyncio
 async def test_catalog_options_and_override_match_run_validation(tmp_path):
-    from codeharness.agent.models_dev_client import ModelsDevClient
-    from codeharness.infrastructure.config import ModelCapabilityOverride
-
     db = Database(tmp_path / "app.db")
     await db.initialize()
-    ModelsDevClient(tmp_path).save_cache({"openai": {"models": {"model-a": {
-        "reasoning": True,
-        "reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
-    }}}})
-    config = ModelConfig(model="model-a", choices=[ModelChoice(id="model-a")])
+    (configuration_id,) = await configure_models(
+        db,
+        [
+            {
+                "model_id": "model-a",
+                "reasoning_supported": True,
+                "reasoning_options": [
+                    {"id": "low", "label": "Low"},
+                    {"id": "high", "label": "High"},
+                ],
+            }
+        ],
+    )
+    provider = SelectableProvider([])
     try:
-        with patch.object(server, "database", db), patch.object(server, "model_provider", SelectableProvider([])), patch.object(server, "app_config", SimpleNamespace(model=config, data_dir=tmp_path)):
+        with (
+            patch.object(server, "database", db),
+            patch(
+                "codeharness.api.agent_runs.create_runtime_provider",
+                return_value=provider,
+            ),
+        ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
                 options = (await client.get("/api/model-options")).json()["models"][0]
                 assert [item["id"] for item in options["reasoning"]["options"]] == ["low", "high"]
-                config.capability_overrides = [ModelCapabilityOverride(provider_id="openai", model_id="model-a", reasoning_options=None)]
+                async with db.get_session() as session:
+                    assert await ModelConfigurationRepository(session).update(
+                        configuration_id,
+                        {"reasoning_supported": True, "reasoning_options": None},
+                    )
+                    await session.commit()
                 options = (await client.get("/api/model-options")).json()["models"][0]
                 assert "reasoning" not in options
-                response = await client.post("/api/workspaces/-/agent-runs", json={"run_id": str(uuid.uuid4()), "user_message": "go", "model_id": "model-a", "reasoning_effort": "high"})
+                response = await client.post(
+                    "/api/workspaces/-/agent-runs",
+                    json={
+                        "run_id": str(uuid.uuid4()),
+                        "user_message": "go",
+                        "model_id": configuration_id,
+                        "reasoning_effort": "high",
+                    },
+                )
                 assert response.status_code == 400
     finally:
         await db.close()
@@ -371,25 +571,39 @@ async def test_catalog_options_and_override_match_run_validation(tmp_path):
 
 @pytest.mark.asyncio
 async def test_alibaba_toggle_options_and_snapshot(tmp_path):
-    from codeharness.agent.models_dev_client import ModelsDevClient
-
     class ToggleProvider(SelectableProvider):
         def supported_reasoning_controls(self):
             return {'toggle'}
 
     db = Database(tmp_path / 'app.db')
     await db.initialize()
-    ModelsDevClient(tmp_path).save_cache({'alibaba-cn': {'models': {'model-a': {
-        'reasoning': True, 'reasoning_options': [{'type': 'toggle'}, {'type': 'budget_tokens'}],
-    }}}})
-    config = ModelConfig(provider='alibaba-cn', model='model-a')
+    await configure_models(
+        db,
+        [
+            {
+                "model_id": "model-a",
+                "reasoning_supported": True,
+                "reasoning_options": [
+                    {"id": "off", "label": "关闭"},
+                    {"id": "on", "label": "开启"},
+                ],
+            }
+        ],
+        metadata_provider_id="alibaba-cn",
+    )
     provider = ToggleProvider([])
     try:
-        with patch.object(server, 'database', db), patch.object(server, 'model_provider', provider), patch.object(server, 'app_config', SimpleNamespace(model=config, data_dir=tmp_path)):
+        with (
+            patch.object(server, "database", db),
+            patch(
+                "codeharness.api.agent_runs.create_runtime_provider",
+                return_value=provider,
+            ),
+        ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url='http://test') as client:
                 info = (await client.get('/api/model-options')).json()['models'][0]
                 assert info['provider_id'] == 'alibaba-cn'
-                assert [item['id'] for item in info['reasoning']['options']] == ['on', 'off']
+                assert [item['id'] for item in info['reasoning']['options']] == ['off', 'on']
                 payload = {'run_id': str(uuid.uuid4()), 'user_message': 'test', 'reasoning_effort': 'on'}
                 response = await client.post('/api/workspaces/-/agent-runs', json=payload)
                 assert response.status_code == 200, response.text
@@ -416,19 +630,32 @@ async def test_alibaba_toggle_options_and_snapshot(tmp_path):
 
 @pytest.mark.asyncio
 async def test_alibaba_declared_effort_options_are_exposed_and_validated(tmp_path):
-    from codeharness.agent.models_dev_client import ModelsDevClient
-    from codeharness.agent.openai_provider import OpenAIProvider
-
     db = Database(tmp_path / 'app.db')
     await db.initialize()
-    ModelsDevClient(tmp_path).save_cache({'alibaba-cn': {'models': {'example': {
-        'reasoning': True,
-        'reasoning_options': [{'type': 'effort', 'values': ['none', 'low', 'medium', 'high']}],
-    }}}})
-    config = ModelConfig(provider='alibaba-cn', model='example')
-    provider = OpenAIProvider(api_key='test', model='example', provider_id='alibaba-cn')
+    await configure_models(
+        db,
+        [
+            {
+                "model_id": "example",
+                "reasoning_supported": True,
+                "reasoning_options": [
+                    {"id": "none", "label": "无"},
+                    {"id": "low", "label": "轻度"},
+                    {"id": "medium", "label": "中度"},
+                    {"id": "high", "label": "高度"},
+                ],
+            }
+        ],
+        metadata_provider_id="alibaba-cn",
+    )
     try:
-        with patch.object(server, 'database', db), patch.object(server, 'model_provider', provider), patch.object(server, 'app_config', SimpleNamespace(model=config, data_dir=tmp_path)):
+        with (
+            patch.object(server, "database", db),
+            patch(
+                "codeharness.api.agent_runs.create_runtime_provider",
+                return_value=SelectableProvider([]),
+            ),
+        ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url='http://test') as client:
                 info = (await client.get('/api/model-options')).json()['models'][0]
                 assert [item['id'] for item in info['reasoning']['options']] == ['none', 'low', 'medium', 'high']
@@ -439,19 +666,72 @@ async def test_alibaba_declared_effort_options_are_exposed_and_validated(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_v2_endpoint_reports_supported_default_and_declared_options(tmp_path):
-    import json
-    from codeharness.agent.models_dev_client import ModelsDevClient
-    from codeharness.agent.openai_provider import OpenAIProvider
-    client_cache = ModelsDevClient(tmp_path)
-    client_cache.save_cache({'alibaba-cn': {'models': {'model-a': {'reasoning': True, 'reasoning_options': [{'type': 'toggle'}]}}}})
-    v2 = {'id': 'alibaba-cn', 'models': {'model-a': {'capabilities': {'reasoning': {'supported': True, 'effort': ['low', 'high', 'max'], 'default': {'type': 'effort', 'value': 'high'}}}}}}
-    client_cache._v2_cache_file('alibaba-cn').write_text(json.dumps({'data': v2, 'checked_models': ['model-a']}))
-    config = ModelConfig(provider='alibaba-cn', model='model-a')
-    provider = OpenAIProvider(api_key='test', model='model-a', provider_id='alibaba-cn')
-    with patch.object(server, 'model_provider', provider), patch.object(server, 'app_config', SimpleNamespace(model=config, data_dir=tmp_path)):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url='http://test') as http:
-            info = (await http.get('/api/model-options')).json()['models'][0]
-            assert info['reasoning_supported'] is True
-            assert [item['id'] for item in info['reasoning']['options']] == ['low', 'high', 'max']
-            assert info['reasoning']['default_option'] == 'high'
+async def test_model_options_report_database_default_and_declared_options(tmp_path):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    (configuration_id,) = await configure_models(
+        db,
+        [
+            {
+                "model_id": "model-a",
+                "reasoning_supported": True,
+                "reasoning_options": [
+                    {"id": "low", "label": "Low"},
+                    {"id": "high", "label": "High"},
+                    {"id": "max", "label": "Max"},
+                ],
+                "reasoning_default": "high",
+            }
+        ],
+        metadata_provider_id="alibaba-cn",
+    )
+    try:
+        with patch.object(server, "database", db):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server.app),
+                base_url="http://test",
+            ) as client:
+                options = (await client.get("/api/model-options")).json()
+                assert options["default_model"] == configuration_id
+                info = options["models"][0]
+                assert info["reasoning_supported"] is True
+                assert [item["id"] for item in info["reasoning"]["options"]] == [
+                    "low",
+                    "high",
+                    "max",
+                ]
+                assert info["reasoning"]["default_option"] == "high"
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_model_environment_does_not_populate_web_model_options(
+    tmp_path,
+    monkeypatch,
+):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    monkeypatch.setenv("bailian_api_key", "legacy-secret")
+    monkeypatch.setenv("bailian_api_url", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+    monkeypatch.setenv("bailian_model", "qwen-plus")
+    monkeypatch.setenv("CODEHARNESS_MODEL__MODEL", "legacy-model")
+    try:
+        with patch.object(server, "database", db):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server.app),
+                base_url="http://test",
+            ) as client:
+                options = (await client.get("/api/model-options")).json()
+                assert options == {"default_model": None, "models": []}
+                started = await client.post(
+                    "/api/workspaces/-/agent-runs",
+                    json={
+                        "run_id": str(uuid.uuid4()),
+                        "user_message": "hello",
+                    },
+                )
+                assert started.status_code == 503
+                assert "设置中添加" in started.json()["detail"]
+    finally:
+        await db.close()
