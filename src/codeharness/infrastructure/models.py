@@ -144,3 +144,39 @@ class Event:
     type: str
     data: str  # JSON serialized
     created_at: datetime
+
+
+@dataclass
+class ModelProvider:
+    """A user-configured model provider connection."""
+
+    id: str
+    name: str
+    base_url: str
+    api_format: str
+    auth_type: str
+    metadata_provider_id: str | None
+    enabled: bool
+    preset_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass
+class ConfiguredModel:
+    """A model available through a user-configured provider."""
+
+    id: str
+    provider_id: str
+    model_id: str
+    display_name: str
+    enabled: bool
+    origin: str
+    availability: str
+    is_default: bool
+    reasoning_supported: bool | None
+    reasoning_options: list[dict[str, str]] | None
+    reasoning_default: str | None
+    metadata: dict[str, Any] | None
+    created_at: datetime
+    updated_at: datetime

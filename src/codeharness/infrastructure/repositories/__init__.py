@@ -1,4 +1,8 @@
 """Repository exports."""
+from codeharness.infrastructure.repositories.provider import (
+    ModelConfigurationRepository,
+    ProviderRepository,
+)
 from codeharness.infrastructure.repositories.run import RunRepository, RunRepositoryProtocol
 from codeharness.infrastructure.repositories.session import (
     SessionRepository,
@@ -22,4 +26,6 @@ __all__ = [
     "RunRepositoryProtocol",
     "ToolExecutionRepository",
     "ToolExecutionRepositoryProtocol",
+    "ProviderRepository",
+    "ModelConfigurationRepository",
 ]

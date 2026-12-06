@@ -14,19 +14,61 @@ class AgentRunRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def create(self, run_id: str, mode: PermissionMode, model_id: str | None = None, reasoning_effort: str | None = None, omit_temperature: bool = False) -> None:
+    async def create(
+        self,
+        run_id: str,
+        mode: PermissionMode,
+        model_id: str | None = None,
+        reasoning_effort: str | None = None,
+        omit_temperature: bool = False,
+        provider_config_id: str | None = None,
+    ) -> None:
         if mode not in (PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE):
             raise ValueError("Unsupported agent permission mode")
-        self._session.add(AgentRunTable(run_id=run_id, permission_mode=mode.value, model_id=model_id, reasoning_effort=reasoning_effort, omit_temperature=omit_temperature))
+        self._session.add(
+            AgentRunTable(
+                run_id=run_id,
+                permission_mode=mode.value,
+                model_id=model_id,
+                provider_config_id=provider_config_id,
+                reasoning_effort=reasoning_effort,
+                omit_temperature=omit_temperature,
+            )
+        )
         await self._session.flush()
 
     async def mode(self, run_id: str) -> PermissionMode | None:
         value = await self._session.scalar(select(AgentRunTable.permission_mode).where(AgentRunTable.run_id == run_id))
         return PermissionMode(value) if value else None
 
-    async def model_settings(self, run_id: str) -> tuple[str | None, str | None, bool]:
+    async def model_settings(self, run_id: str) -> tuple[str | None, str | None, bool, str | None]:
         row = await self._session.get(AgentRunTable, run_id)
-        return (row.model_id, row.reasoning_effort, row.omit_temperature) if row else (None, None, False)
+        return (
+            row.model_id,
+            row.reasoning_effort,
+            row.omit_temperature,
+            row.provider_config_id,
+        ) if row else (None, None, False, None)
+
+    async def has_active_model_configuration(self, model_config_ids: list[str]) -> bool:
+        """Return whether an unfinished run uses one of the model configurations."""
+        if not model_config_ids:
+            return False
+        active_statuses = [
+            RunStatus.CREATED.value,
+            RunStatus.RUNNING.value,
+            RunStatus.WAITING_USER.value,
+        ]
+        run_id = await self._session.scalar(
+            select(AgentRunTable.run_id)
+            .join(RunTable, RunTable.id == AgentRunTable.run_id)
+            .where(
+                AgentRunTable.provider_config_id.in_(model_config_ids),
+                RunTable.status.in_(active_statuses),
+            )
+            .limit(1)
+        )
+        return run_id is not None
 
     async def claim_new(self, run_id: str) -> bool:
         result = await self._session.execute(

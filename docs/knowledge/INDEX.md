@@ -5,6 +5,7 @@
 ## 模型能力
 
 - [模型能力接入与分支前置依赖](model-capabilities-integration.md) - 前端和运行时依赖、配置与缓存触发策略
+- [供应商配置、运行绑定与能力刷新](provider-management-runtime-binding.md) - 配置身份、凭据隔离、显式目录发现和未结束运行保护
 
 ## Web 前端
 

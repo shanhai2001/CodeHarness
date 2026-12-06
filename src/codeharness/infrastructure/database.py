@@ -34,7 +34,13 @@ class Database:
         if self.db_path.exists():
             with sqlite3.connect(self.db_path) as db:
                 agent_columns = db.execute("PRAGMA table_info(agent_runs)").fetchall()
-                wanted = {"resume_tool_call_id": "VARCHAR", "model_id": "VARCHAR", "reasoning_effort": "VARCHAR", "omit_temperature": "BOOLEAN NOT NULL DEFAULT 0"}
+                wanted = {
+                    "resume_tool_call_id": "VARCHAR",
+                    "model_id": "VARCHAR",
+                    "provider_config_id": "VARCHAR",
+                    "reasoning_effort": "VARCHAR",
+                    "omit_temperature": "BOOLEAN NOT NULL DEFAULT 0",
+                }
                 if agent_columns and any(name not in {c[1] for c in agent_columns} for name in wanted):
                     db.execute("BEGIN IMMEDIATE")
                     agent_columns = db.execute("PRAGMA table_info(agent_runs)").fetchall()

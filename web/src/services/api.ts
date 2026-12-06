@@ -6,7 +6,15 @@ import type {
   CreateRunRequest
 } from '../types';
 import type { Message } from '../types';
-import type { AgentMode, AgentRun, ModelOptions, ReasoningEffort } from '../types';
+import type {
+  AgentMode,
+  AgentRun,
+  ModelOptions,
+  ProviderConfiguration,
+  ProviderMutation,
+  ProviderSettings,
+  ReasoningEffort,
+} from '../types';
 
 const API_BASE = '/api';
 
@@ -25,6 +33,7 @@ async function agentRequest<T>(url: string, init?: RequestInit): Promise<T> {
     const body = await response.json().catch(() => null);
     throw new ApiError(typeof body?.detail === 'string' ? body.detail : '请求失败', response.status, response.status === 408 || response.status >= 500);
   }
+  if (response.status === 204) return undefined as T;
   return response.json();
 }
 
@@ -58,6 +67,67 @@ export function cancelAgentRun(workspaceId: string, runId: string) {
 
 export function recoverAgentRun(workspaceId: string, runId: string) {
   return agentRequest<{status: string}>(`${API_BASE}/workspaces/${workspaceId}/agent-runs/${runId}/recover`, { method: 'POST' });
+}
+
+export function getProviderSettings() {
+  return agentRequest<ProviderSettings>(`${API_BASE}/settings/providers`);
+}
+
+export function createProvider(data: ProviderMutation) {
+  return agentRequest<ProviderConfiguration>(`${API_BASE}/settings/providers`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+export function updateProvider(providerId: string, data: ProviderMutation) {
+  return agentRequest<ProviderConfiguration>(`${API_BASE}/settings/providers/${providerId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+export function deleteProvider(providerId: string) {
+  return agentRequest<void>(`${API_BASE}/settings/providers/${providerId}`, { method: 'DELETE' });
+}
+
+export function discoverProviderModels(providerId: string, forceRefresh = false) {
+  return agentRequest<{
+    provider_id: string;
+    discovered_count: number;
+    created_count: number;
+    updated_count: number;
+    metadata_available: boolean;
+    message: string;
+  }>(`${API_BASE}/settings/providers/${providerId}/discover?force_refresh=${forceRefresh ? 'true' : 'false'}`, {
+    method: 'POST',
+  });
+}
+
+export function addProviderModel(providerId: string, data: { model_id: string; display_name?: string; is_default?: boolean }) {
+  return agentRequest<{ model_id: string; configuration_id: string }>(`${API_BASE}/settings/providers/${providerId}/models`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+export function updateConfiguredModel(modelId: string, data: { display_name?: string; enabled?: boolean; is_default?: boolean }) {
+  return agentRequest<{ id: string; enabled: boolean; is_default: boolean }>(`${API_BASE}/settings/models/${modelId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+export function refreshConfiguredModel(modelId: string) {
+  return agentRequest<{ updated: boolean }>(`${API_BASE}/settings/models/${modelId}/refresh`, { method: 'POST' });
+}
+
+export function deleteConfiguredModel(modelId: string) {
+  return agentRequest<void>(`${API_BASE}/settings/models/${modelId}`, { method: 'DELETE' });
 }
 
 // Custom error class to distinguish definitive rejections from unknown state

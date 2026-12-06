@@ -220,6 +220,57 @@ class ModelRegistry:
             reasoning_supported=supported,
         )
 
+    def has_model_metadata(self, provider_id: str, model_id: str) -> bool:
+        """Return whether Models.dev returned a record for this exact model."""
+        v2_model = self._v2_capabilities.get(provider_id, {}).get("models", {}).get(model_id)
+        if isinstance(v2_model, dict):
+            return True
+        provider = (self._capabilities_cache or {}).get(provider_id)
+        return isinstance(provider, dict) and isinstance(provider.get("models"), dict) and isinstance(
+            provider.get("models").get(model_id), dict
+        )
+
+    def get_model_metadata(self, provider_id: str, model_id: str) -> dict[str, Any]:
+        """Return normalized non-reasoning metadata for persistence."""
+        v2_model = self._v2_capabilities.get(provider_id, {}).get("models", {}).get(model_id)
+        v1_provider = (self._capabilities_cache or {}).get(provider_id, {})
+        v1_model = (
+            v1_provider.get("models", {}).get(model_id)
+            if isinstance(v1_provider, dict)
+            else None
+        )
+        raw = v2_model if isinstance(v2_model, dict) else v1_model
+        if not isinstance(raw, dict):
+            return {}
+        capabilities = raw.get("capabilities") if isinstance(raw.get("capabilities"), dict) else {}
+        limit = raw.get("limit") if isinstance(raw.get("limit"), dict) else {}
+        metadata: dict[str, Any] = {}
+        if isinstance(raw.get("name"), str):
+            metadata["name"] = raw["name"]
+        if isinstance(limit.get("context"), int):
+            metadata["context_window"] = limit["context"]
+        if isinstance(limit.get("output"), int):
+            metadata["max_output_tokens"] = limit["output"]
+        for field in ("input", "output"):
+            modalities = raw.get(f"{field}_modalities")
+            if isinstance(modalities, list):
+                metadata[f"{field}_modalities"] = modalities
+        tools = capabilities.get("tools")
+        tool_supported = (
+            tools.get("supported")
+            if isinstance(tools, dict)
+            else raw.get("tool_call")
+        )
+        if isinstance(tool_supported, bool):
+            metadata["tool_call"] = tool_supported
+        for field in ("structured_output", "temperature"):
+            value = capabilities.get(field, raw.get(field))
+            if isinstance(value, bool):
+                metadata[field] = value
+        if isinstance(raw.get("cost"), dict):
+            metadata["cost"] = raw["cost"]
+        return metadata
+
     def list_models(
         self,
         models: list[tuple[str, str, str | None]],  # [(provider_id, model_id, display_name)]

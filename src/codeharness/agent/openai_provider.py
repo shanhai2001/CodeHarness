@@ -13,7 +13,13 @@ class OpenAIProvider:
     """OpenAI-compatible model provider."""
 
     def __init__(
-        self, api_key: str, base_url: str = "https://api.openai.com/v1", model: str = "gpt-4o", provider_id: str = "openai"
+        self,
+        api_key: str,
+        base_url: str = "https://api.openai.com/v1",
+        model: str = "gpt-4o",
+        provider_id: str = "openai",
+        default_headers: dict[str, str] | None = None,
+        supported_controls: set[str] | None = None,
     ) -> None:
         """
         Initialize OpenAI provider.
@@ -24,14 +30,24 @@ class OpenAIProvider:
             model: Model name
         """
         # Network failures can leave request state unknown; do not replay automatically.
-        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0)
+        self.client = AsyncOpenAI(
+            api_key=api_key or "not-needed",
+            base_url=base_url,
+            default_headers=default_headers or {},
+            max_retries=0,
+        )
         self.model = model
         self.provider_id = provider_id
+        self._supported_controls = (
+            supported_controls
+            if supported_controls is not None
+            else ({"effort", "toggle"} if provider_id == "alibaba-cn" else {"effort"})
+        )
         self.reasoning_effort: str | None = None
         self.omit_temperature = False
 
     def supported_reasoning_controls(self) -> set[str]:
-        return {"effort", "toggle"} if self.provider_id == "alibaba-cn" else {"effort"}
+        return set(self._supported_controls)
 
     def _apply_options(self, params: dict) -> None:
         if self.reasoning_effort in {"on", "off"}:

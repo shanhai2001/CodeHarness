@@ -21,14 +21,34 @@ from sqlalchemy import select, text, update
 
 from codeharness.agent.events import EventBus, EventType
 from codeharness.agent.model_registry import ModelRegistry, ReasoningConfig, ReasoningOption
+from codeharness.agent.provider_service import (
+    ProviderConnectionError,
+    ProviderDiscoveryService,
+    confirmed_capability_updates,
+    create_runtime_provider,
+)
 from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
-from codeharness.agent.tool_executor import ToolExecutor, ToolExecutionStateUnknown
+from codeharness.agent.tool_executor import ToolExecutionStateUnknown, ToolExecutor
+from codeharness.infrastructure.credentials import LocalCredentialStore
 from codeharness.infrastructure.database import Database
 from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
-from codeharness.infrastructure.repositories import RunRepository, SessionRepository, WorkspaceRepository
+from codeharness.infrastructure.repositories import (
+    ModelConfigurationRepository,
+    ProviderRepository,
+    RunRepository,
+    SessionRepository,
+    WorkspaceRepository,
+)
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
-from codeharness.infrastructure.repositories.durable_tool_execution import DurableToolExecutionRepository
-from codeharness.infrastructure.tables import AgentRunTable, RunTable, SessionTable, ToolExecutionTable
+from codeharness.infrastructure.repositories.durable_tool_execution import (
+    DurableToolExecutionRepository,
+)
+from codeharness.infrastructure.tables import (
+    AgentRunTable,
+    RunTable,
+    SessionTable,
+    ToolExecutionTable,
+)
 from codeharness.workspace.builtin_tools import AskUserTool, create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
 from codeharness.workspace.tools import ToolRegistry
@@ -82,7 +102,86 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
             raise HTTPException(status_code=503, detail="Database not initialized")
         return db
 
+    async def managed_model_options(force_refresh: bool = False):
+        db = get_database()
+        if db is None:
+            return None
+        async with db.get_session() as session:
+            providers = {
+                provider.id: provider
+                for provider in await ProviderRepository(session).list(enabled_only=True)
+            }
+            models = [
+                model
+                for model in await ModelConfigurationRepository(session).list(enabled_only=True)
+                if model.provider_id in providers
+            ]
+        if not models:
+            return None
+        if force_refresh:
+            service = ProviderDiscoveryService(get_data_dir())
+            model_ids_by_provider: dict[str, list[str]] = {}
+            for model in models:
+                model_ids_by_provider.setdefault(model.provider_id, []).append(model.model_id)
+            for provider_id, model_ids in model_ids_by_provider.items():
+                metadata = await service.enrich_models(
+                    providers[provider_id],
+                    model_ids,
+                    force_refresh=True,
+                )
+                async with db.get_session() as session:
+                    repo = ModelConfigurationRepository(session)
+                    for configured_model in await repo.list(provider_id=provider_id):
+                        values = metadata.get(configured_model.model_id)
+                        if values is None:
+                            continue
+                        await repo.update(
+                            configured_model.id,
+                            confirmed_capability_updates(values),
+                        )
+                    await session.commit()
+            async with db.get_session() as session:
+                providers = {
+                    provider.id: provider
+                    for provider in await ProviderRepository(session).list(enabled_only=True)
+                }
+                models = [
+                    model
+                    for model in await ModelConfigurationRepository(session).list(
+                        enabled_only=True
+                    )
+                    if model.provider_id in providers
+                ]
+        default = next((model for model in models if model.is_default), models[0])
+        result = []
+        for model in models:
+            provider = providers[model.provider_id]
+            item = {
+                "id": model.id,
+                "model_id": model.model_id,
+                "provider_id": provider.metadata_provider_id
+                or provider.preset_id
+                or provider.id,
+                "provider_name": provider.name,
+                "display_name": model.display_name,
+            }
+            if model.reasoning_supported is not None:
+                item["reasoning_supported"] = model.reasoning_supported
+            if model.reasoning_options:
+                reasoning = {"options": model.reasoning_options}
+                if model.reasoning_default is not None and any(
+                    option.get("id") == model.reasoning_default
+                    for option in model.reasoning_options
+                ):
+                    reasoning["default_option"] = model.reasoning_default
+                item["reasoning"] = reasoning
+            result.append(item)
+        return default.id, result
+
     async def model_options(provider, force_refresh=False):
+        managed = await managed_model_options(force_refresh)
+        if managed is not None:
+            return managed
         config = get_model_config()
         default_model = getattr(provider, "model", None)
         if provider is None or config is None:
@@ -128,12 +227,52 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
                     info.reasoning = None
         return default_model, infos
 
+    async def runtime_provider_for_config(model_config_id: str):
+        db = get_database()
+        if db is None:
+            raise HTTPException(status_code=503, detail="Database not initialized")
+        async with db.get_session() as session:
+            model = await ModelConfigurationRepository(session).get(model_config_id)
+            provider = (
+                await ProviderRepository(session).get(model.provider_id)
+                if model
+                else None
+            )
+        if model is None or provider is None or not provider.enabled:
+            raise HTTPException(status_code=400, detail="所选模型配置已不可用")
+        stored = LocalCredentialStore(Path(get_data_dir())).get(provider.id)
+        if provider.auth_type == "bearer" and not stored["api_key"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{provider.name} 尚未配置 API Key",
+            )
+        return create_runtime_provider(
+            provider,
+            stored["api_key"],
+            stored["headers"],
+            model.model_id,
+        )
+
+    async def runtime_provider_for_run(db: Database, fallback, run_id: str):
+        async with db.get_session() as session:
+            _, _, _, provider_config_id = await AgentRunRepository(
+                session
+            ).model_settings(run_id)
+        if provider_config_id:
+            return await runtime_provider_for_config(provider_config_id)
+        if fallback is None:
+            raise HTTPException(status_code=503, detail="Agent execution is not configured")
+        return fallback
+
     @router.get("/api/model-options")
     async def get_model_options():
         from dataclasses import asdict
         default_model, infos = await model_options(get_provider())
         models = []
         for info in infos:
+            if isinstance(info, dict):
+                models.append(info)
+                continue
             item = asdict(info)
             if not item["reasoning_supported"]:
                 item.pop("reasoning_supported")
@@ -146,7 +285,10 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
 
     @router.post("/api/model-options/refresh")
     async def refresh_model_options():
-        await model_options(get_provider(), force_refresh=True)
+        try:
+            await model_options(get_provider(), force_refresh=True)
+        except ProviderConnectionError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
         return await get_model_options()
 
     async def owned_run(db, workspace_id, run_id):
@@ -207,7 +349,12 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
                 mode = await AgentRunRepository(session).mode(run_id)
                 if not run or mode is None:
                     return
-                selected_model, reasoning_effort, omit_temperature = await AgentRunRepository(session).model_settings(run_id)
+                (
+                    selected_model,
+                    reasoning_effort,
+                    omit_temperature,
+                    _,
+                ) = await AgentRunRepository(session).model_settings(run_id)
                 if selected_model is not None:
                     if callable(getattr(provider, "with_options", None)):
                         provider = provider.with_options(selected_model, reasoning_effort, omit_temperature)
@@ -257,13 +404,59 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
 
     @router.post("/api/workspaces/{workspace_id}/agent-runs")
     async def start(workspace_id: str, request: StartAgentRun):
-        db, provider = require_ready()
+        db = require_database()
         workspace_id = None if workspace_id == "-" else workspace_id
         mode = PermissionMode(request.permission_mode)
-        default_model, infos = await model_options(provider)
-        choices = {info.id: [option.id for option in info.reasoning.options] if info.reasoning else [] for info in infos}
-        selected_model = request.model_id or default_model
-        omit_temperature = bool(set(choices.get(selected_model, [])) & {"none", "low", "medium", "high", "xhigh", "max"})
+        default_model, infos = await model_options(get_provider())
+        choices = {}
+        for info in infos:
+            if isinstance(info, dict):
+                choices[info["id"]] = [
+                    option.get("id")
+                    for option in info.get("reasoning", {}).get("options", [])
+                    if isinstance(option, dict) and option.get("id")
+                ]
+            else:
+                choices[info.id] = (
+                    [option.id for option in info.reasoning.options]
+                    if info.reasoning
+                    else []
+                )
+        selected_configuration = request.model_id or default_model
+        selected_info = next(
+            (
+                item
+                for item in infos
+                if not isinstance(item, dict) and item.id == selected_configuration
+            ),
+            None,
+        )
+        if selected_info is None:
+            selected_info = next(
+                (
+                    item
+                    for item in infos
+                    if isinstance(item, dict) and item["id"] == selected_configuration
+                ),
+                None,
+            )
+        selected_model = (
+            selected_info["model_id"]
+            if isinstance(selected_info, dict)
+            else selected_configuration
+        )
+        omit_temperature = bool(set(choices.get(selected_configuration, [])) & {"none", "low", "medium", "high", "xhigh", "max"})
+        if isinstance(selected_info, dict):
+            try:
+                provider = await runtime_provider_for_config(selected_info["id"])
+            except HTTPException:
+                raise
+            provider_config_id = selected_info["id"]
+        else:
+            provider_config_id = None
+            provider = get_provider()
+            if provider is None:
+                raise HTTPException(status_code=503, detail="Agent execution is not configured")
         if workspace_id is None and mode != PermissionMode.READ_ONLY:
             raise HTTPException(status_code=400, detail="选择工作空间后才能启用自动模式")
         run_id = str(request.run_id)
@@ -277,8 +470,9 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
             if existing:
                 conversation = await SessionRepository(session).get(existing.session_id)
                 saved_mode = await AgentRunRepository(session).mode(run_id)
-                saved_model, saved_effort, _ = await AgentRunRepository(session).model_settings(run_id)
-                if not conversation or conversation.workspace_id != workspace_id or existing.user_message != request.user_message or saved_mode != mode or (request.model_id is not None and saved_model != request.model_id) or saved_effort != request.reasoning_effort or (request.session_id and request.session_id != existing.session_id):
+                saved_model, saved_effort, _, saved_provider_config = await AgentRunRepository(session).model_settings(run_id)
+                requested_saved_model = saved_provider_config or saved_model
+                if not conversation or conversation.workspace_id != workspace_id or existing.user_message != request.user_message or saved_mode != mode or (request.model_id is not None and requested_saved_model != request.model_id) or saved_effort != request.reasoning_effort or (request.session_id and request.session_id != existing.session_id):
                     raise HTTPException(status_code=409, detail="Run identifier already used")
                 if existing.status == RunStatus.CREATED:
                     await session.commit()
@@ -290,7 +484,7 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
                 return {"run_id": run_id, "session_id": existing.session_id, "status": existing.status.value}
             if request.model_id and request.model_id not in choices:
                 raise HTTPException(status_code=400, detail="所选模型未配置")
-            if request.reasoning_effort and (not selected_model or request.reasoning_effort not in choices.get(selected_model, [])):
+            if request.reasoning_effort and (not selected_configuration or request.reasoning_effort not in choices.get(selected_configuration, [])):
                 raise HTTPException(status_code=400, detail="所选模型不支持该思考强度")
             conversation = await SessionRepository(session).get(request.session_id) if request.session_id else None
             if request.session_id and (not conversation or conversation.workspace_id != workspace_id):
@@ -312,7 +506,14 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
             run = Run(id=run_id, session_id=conversation.id, status=RunStatus.CREATED, user_message=request.user_message,
                       result=None, error=None, usage_total_tokens=None, created_at=now, updated_at=now)
             await RunRepository(session).create(run)
-            await AgentRunRepository(session).create(run_id, mode, selected_model, request.reasoning_effort, omit_temperature)
+            await AgentRunRepository(session).create(
+                run_id,
+                mode,
+                selected_model,
+                request.reasoning_effort,
+                omit_temperature,
+                provider_config_id,
+            )
             await session.commit()
         async with db.get_session() as session:
             claimed = await AgentRunRepository(session).claim_new(run_id)
@@ -326,16 +527,23 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
         workspace_id = None if workspace_id == "-" else workspace_id
         run, conversation, mode = await owned_run(db, workspace_id, run_id)
         async with db.get_session() as session:
-            selected_model, reasoning_effort, _ = await AgentRunRepository(session).model_settings(run_id)
+            (
+                selected_model,
+                reasoning_effort,
+                _,
+                provider_config_id,
+            ) = await AgentRunRepository(session).model_settings(run_id)
         question = None
         if run.status == RunStatus.WAITING_USER:
+            provider = await runtime_provider_for_run(db, provider, run_id)
             async with db.get_session() as session:
                 service = await service_for(db, provider, session, workspace_id, mode, EventBus())
                 question = await service.pending_question(run_id)
         return {"run_id": run.id, "session_id": run.session_id, "workspace_id": workspace_id,
                 "status": run.status.value, "user_message": run.user_message, "assistant_message": run.result,
                 "error": run.error, "created_at": run.created_at.isoformat(), "question": question,
-                "permission_mode": mode.value, "model_id": selected_model, "reasoning_effort": reasoning_effort,
+                "permission_mode": mode.value, "model_id": selected_model,
+                "model_config_id": provider_config_id, "reasoning_effort": reasoning_effort,
                 "execution_state": "unknown" if run.status in (RunStatus.CREATED, RunStatus.RUNNING) and run_id not in tasks else "known"}
 
     @router.get("/api/workspaces/{workspace_id}/sessions/{session_id}/active-agent-run")
@@ -354,7 +562,8 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
 
     @router.post("/api/workspaces/{workspace_id}/agent-runs/{run_id}/answer")
     async def answer_question(workspace_id: str, run_id: str, request: AnswerQuestion):
-        db, provider = require_ready()
+        db = require_database()
+        provider = await runtime_provider_for_run(db, get_provider(), run_id)
         workspace_id = None if workspace_id == "-" else workspace_id
         previous = tasks.get(run_id)
         if previous is not None:
@@ -385,7 +594,8 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
     @router.post("/api/workspaces/{workspace_id}/agent-runs/{run_id}/recover")
     async def recover(workspace_id: str, run_id: str):
         """Recover only a persisted question or a committed answer at that question."""
-        db, provider = require_ready()
+        db = require_database()
+        provider = await runtime_provider_for_run(db, get_provider(), run_id)
         workspace_id = None if workspace_id == "-" else workspace_id
         run, _, mode = await owned_run(db, workspace_id, run_id)
         if run.status not in (RunStatus.CREATED, RunStatus.RUNNING, RunStatus.WAITING_USER):

@@ -57,7 +57,7 @@ export type AgentMode = 'read-only' | 'workspace-write';
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'none' | 'on' | 'off';
 export interface ModelOptions {
   default_model: string | null;
-  models: { id: string; provider_id: string; display_name: string; reasoning_supported?: boolean; reasoning?: { options: { id: ReasoningEffort; label: string }[]; default_option?: ReasoningEffort } }[];
+  models: { id: string; model_id?: string; provider_id: string; provider_name?: string; display_name: string; reasoning_supported?: boolean; reasoning?: { options: { id: ReasoningEffort; label: string }[]; default_option?: ReasoningEffort } }[];
 }
 export interface AgentQuestion {
   tool_call_id: string;
@@ -77,8 +77,68 @@ export interface AgentRun {
   question: AgentQuestion | null;
   permission_mode: AgentMode;
   model_id: string | null;
+  model_config_id: string | null;
   reasoning_effort: ReasoningEffort | null;
   execution_state: 'known' | 'unknown';
+}
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  description: string;
+  base_url: string;
+  api_format: 'openai-chat';
+  auth_type: 'bearer' | 'none';
+  metadata_provider_id: string | null;
+  reasoning_controls: string[];
+}
+
+export interface ConfiguredModel {
+  id: string;
+  provider_id: string;
+  model_id: string;
+  display_name: string;
+  enabled: boolean;
+  origin: 'discovered' | 'manual';
+  availability: 'available' | 'not_found' | 'unknown';
+  is_default: boolean;
+  reasoning_supported: boolean | null;
+  reasoning_options: { id: ReasoningEffort; label: string }[] | null;
+  reasoning_default: ReasoningEffort | null;
+  metadata: Record<string, unknown> | null;
+}
+
+export interface ProviderConfiguration {
+  id: string;
+  preset_id: string | null;
+  name: string;
+  base_url: string;
+  api_format: 'openai-chat';
+  auth_type: 'bearer' | 'none';
+  metadata_provider_id: string | null;
+  enabled: boolean;
+  credential_configured: boolean;
+  created_at: string;
+  updated_at: string;
+  models: ConfiguredModel[];
+}
+
+export interface ProviderSettings {
+  presets: ProviderPreset[];
+  providers: ProviderConfiguration[];
+}
+
+export interface ProviderMutation {
+  preset_id?: string | null;
+  name?: string;
+  base_url?: string;
+  api_format?: 'openai-chat';
+  auth_type?: 'bearer' | 'none';
+  metadata_provider_id?: string | null;
+  api_key?: string;
+  clear_api_key?: boolean;
+  headers?: Record<string, string>;
+  enabled?: boolean;
 }
 
 export interface CreateWorkspaceRequest {

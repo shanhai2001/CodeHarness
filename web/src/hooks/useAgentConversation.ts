@@ -114,7 +114,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
         const run = await getAgentRun(tracked.workspaceId, tracked.runId);
         if (!alive || !current(tracked.workspaceId, tracked.sessionId)) return;
         setRunMode(run.permission_mode);
-        setRunModel(run.model_id);
+        setRunModel(run.model_config_id || run.model_id);
         setRunEffort(run.reasoning_effort);
         if (run.status === 'WAITING_USER') {
           source?.close();

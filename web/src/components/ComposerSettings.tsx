@@ -94,7 +94,7 @@ export default function ComposerSettings({ mode, onModeChange, model, onModelCha
   ] : [{ id: 'read-only', label: '默认', description: '选择工作空间后可更改模式' }];
   return <>
     <ChoiceMenu label="工作模式" value={mode} options={modeOptions} disabled={disabled || !hasWorkspace} onChange={(value) => onModeChange(value as AgentMode)} />
-    <ChoiceMenu label={modelError ? '无法加载模型配置' : '模型'} value={model} options={models.map((item) => ({ id: item.id, label: item.display_name, description: item.reasoning_supported ? '支持思考' : undefined }))} disabled={disabled || !models.length} onChange={onModelChange} />
+    <ChoiceMenu label={modelError ? '无法加载模型配置' : '模型'} value={model} options={models.map((item) => ({ id: item.id, label: item.display_name, description: [item.provider_name, item.reasoning_supported ? '支持思考' : undefined].filter(Boolean).join(' · ') || undefined }))} disabled={disabled || !models.length} onChange={onModelChange} />
     {info?.reasoning?.options.length ? <ReasoningSlider options={info.reasoning.options} value={effort} disabled={disabled} onChange={onEffortChange} /> : null}
   </>;
 }

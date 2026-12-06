@@ -101,11 +101,69 @@ class AgentRunTable(Base):
     run_id: Mapped[str] = mapped_column(String, ForeignKey("runs.id"), primary_key=True)
     permission_mode: Mapped[str] = mapped_column(String, nullable=False)
     model_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    provider_config_id: Mapped[str | None] = mapped_column(String, nullable=True)
     reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
     omit_temperature: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     resume_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     resume_tool_call_id: Mapped[str | None] = mapped_column(String, nullable=True)
     __table_args__ = (CheckConstraint("permission_mode IN ('read-only', 'workspace-write')", name="check_agent_run_mode"),)
+
+
+class ModelProviderTable(Base):
+    """Provider connection without any secret material."""
+
+    __tablename__ = "model_providers"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    base_url: Mapped[str] = mapped_column(String, nullable=False)
+    api_format: Mapped[str] = mapped_column(String, nullable=False)
+    auth_type: Mapped[str] = mapped_column(String, nullable=False)
+    metadata_provider_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    preset_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("api_format IN ('openai-chat')", name="check_provider_api_format"),
+        CheckConstraint("auth_type IN ('bearer', 'none')", name="check_provider_auth_type"),
+    )
+
+
+class ConfiguredModelTable(Base):
+    """Persisted model metadata for a provider connection."""
+
+    __tablename__ = "configured_models"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    provider_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("model_providers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    model_id: Mapped[str] = mapped_column(String, nullable=False)
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    origin: Mapped[str] = mapped_column(String, nullable=False)
+    availability: Mapped[str] = mapped_column(String, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reasoning_supported: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    reasoning_options: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reasoning_default: Mapped[str | None] = mapped_column(String, nullable=True)
+    model_metadata: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("provider_id", "model_id", name="uq_configured_model_provider_model"),
+        Index("idx_configured_models_provider", "provider_id", "display_name"),
+        CheckConstraint("origin IN ('discovered', 'manual')", name="check_model_origin"),
+        CheckConstraint(
+            "availability IN ('available', 'not_found', 'unknown')",
+            name="check_model_availability",
+        ),
+    )
 
 
 class MessageTable(Base):
