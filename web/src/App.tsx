@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useAppStore } from './store';
 import WorkspaceSelector from './components/WorkspaceSelector';
 import ChatContainer from './components/ChatContainer';
+import SearchDialog from './components/SearchDialog';
 
 const queryClient = new QueryClient();
 
@@ -64,11 +65,10 @@ function AppContent() {
       <div className="hidden sm:flex w-[52px] shrink-0 flex-col items-center justify-between border-r border-[#ececec] py-3 bg-[#f9f9f9]">
         <div className="flex flex-col items-center gap-3">
           <button onClick={() => { setCurrentWorkspace(null); setCurrentSession(null); clearMessages(); if (!isSidebarOpen) toggleSidebar(); }} aria-label="新聊天" title="新聊天" className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#eaeaea] text-[#171717] transition-colors"><Home size={19} fill="currentColor" /></button>
-          <button onClick={() => { if (!isSidebarOpen) toggleSidebar(); setSearchOpen(false); }} aria-label="工作空间" title="工作空间" className="flex h-9 w-9 items-center justify-center rounded-xl text-[#8f8f8f] hover:bg-[#eaeaea] hover:text-[#171717] transition-colors"><Folder size={18} /></button>
-          <button onClick={() => { if (!isSidebarOpen) toggleSidebar(); setSearchOpen(true); }} aria-label="搜索会话" title="搜索会话" className="flex h-9 w-9 items-center justify-center rounded-xl text-[#8f8f8f] hover:bg-[#eaeaea] hover:text-[#171717] transition-colors"><Search size={18} /></button>
         </div>
         <div className="h-8 w-8 rounded-full bg-[#e5e5e5] flex items-center justify-center text-xs font-medium" aria-label="CodeHarness">CH</div>
       </div>
+      {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
       {/* Left Sidebar */}
       {isSidebarOpen && <button aria-label="Close sidebar" onClick={toggleSidebar} className="fixed inset-0 bg-black/30 z-20 sm:hidden" />}
       <div
@@ -80,12 +80,12 @@ function AppContent() {
           <div className="h-[52px] px-4 flex items-center justify-between shrink-0">
             <h2 className="text-lg font-semibold tracking-tight">CodeHarness</h2>
             <div className="flex items-center gap-1">
-              <button onClick={() => setSearchOpen((open) => !open)} aria-label="搜索工作空间和会话" aria-expanded={searchOpen} className="p-2 rounded-lg hover:bg-gray-200 transition-colors"><Search size={18} /></button>
+              <button onClick={() => setSearchOpen(true)} aria-label="搜索工作空间和会话" aria-haspopup="dialog" aria-expanded={searchOpen} className="p-2 rounded-lg hover:bg-gray-200 transition-colors"><Search size={18} /></button>
               <button onClick={toggleSidebar} aria-label="Close sidebar" className="p-2 rounded-lg hover:bg-gray-200 transition-colors"><PanelLeftClose size={18} /></button>
             </div>
           </div>
           <div className="flex-1 overflow-y-auto">
-            <WorkspaceSelector searchOpen={searchOpen} />
+            <WorkspaceSelector />
           </div>
         </div>
       </div>

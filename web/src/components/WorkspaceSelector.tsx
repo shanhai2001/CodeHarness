@@ -1,11 +1,11 @@
 import { Plus, PenSquare, Pin, PinOff, Pencil, Check, Archive, ArchiveRestore, FolderOpen } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store';
-import { useWorkspaces, useRecentSessions, useCreateWorkspace, useSearchSessions, useRenameSession, useArchivedSessions, useSetSessionArchive } from '../hooks/useApi';
+import { useWorkspaces, useRecentSessions, useCreateWorkspace, useRenameSession, useArchivedSessions, useSetSessionArchive } from '../hooks/useApi';
 import WorkspaceCard from './WorkspaceCard';
 import DirectoryPicker from './DirectoryPicker';
 
-export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean }) {
+export default function WorkspaceSelector() {
   const {
     currentWorkspace,
     currentSession,
@@ -23,8 +23,6 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
   const [newWorkspacePath, setNewWorkspacePath] = useState('');
   const [createError, setCreateError] = useState('');
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [pinError, setPinError] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
@@ -51,16 +49,9 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
     return () => button?.focus();
   }, [showCreateDialog]);
 
-  useEffect(() => {
-    const timeout = window.setTimeout(() => setDebouncedSearch(search.trim().toLocaleLowerCase()), 250);
-    return () => window.clearTimeout(timeout);
-  }, [search]);
-
   const { data: sessions = [], isLoading: loadingSessions, isError: sessionsError } = useRecentSessions();
-  const query = searchOpen ? search.trim().toLocaleLowerCase() : '';
-  const searchResults = useSearchSessions(searchOpen ? debouncedSearch : '');
-  const visibleWorkspaces = workspaces.filter((workspace) => workspace.name.toLocaleLowerCase().includes(query));
-  const visibleSessions = sessions.filter((session) => (session.title || '').toLocaleLowerCase().includes(query));
+  const visibleWorkspaces = workspaces;
+  const visibleSessions = sessions;
   const pinned = visibleSessions.filter((session) => pinnedSessions.includes(session.id));
   const recent = visibleSessions.filter((session) => !pinnedSessions.includes(session.id));
 
@@ -181,28 +172,6 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
 
   return (
     <div className="px-2 pb-4 space-y-6">
-      {searchOpen && (
-        <div className="px-2 pt-2">
-          <input autoFocus aria-label="搜索工作空间和会话" value={search} maxLength={200} onChange={(event) => setSearch(event.target.value)} placeholder="搜索工作空间和会话" className="w-full rounded-lg border border-[#ddd] bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-gray-400" />
-          {query && <div className="mt-3 space-y-1">
-            <div className="text-xs text-gray-500">搜索标题和已保存的对话，最多显示 50 条</div>
-            {query !== debouncedSearch || searchResults.isLoading ? <p className="text-sm text-gray-500">正在搜索…</p> : searchResults.isError ? <p role="alert" className="text-sm text-red-700">搜索失败，请重试。</p> : searchResults.data?.length ? searchResults.data.map((session) => (
-              <button key={session.id} onClick={() => {
-                const workspace = workspaces.find((item) => item.id === session.workspace_id);
-                if (session.workspace_id && !workspace) return;
-                setCurrentWorkspace(workspace || null);
-                setCurrentSession(session);
-                clearMessages();
-                if (isSidebarOpen && window.matchMedia('(max-width: 639px)').matches) toggleSidebar();
-              }} className="block w-full rounded-lg px-2 py-2 text-left hover:bg-[#ececec]">
-                <span className="block truncate text-sm">{session.title || '未命名会话'}</span>
-                <span className="block truncate text-xs text-gray-500">{workspaces.find((item) => item.id === session.workspace_id)?.name}</span>
-              </button>
-            )) : <p className="text-sm text-gray-500">未找到匹配的会话</p>}
-          </div>}
-        </div>
-      )}
-
       <button onClick={handleNewSession} className="w-full flex items-center gap-3 px-2 py-2 text-sm rounded-lg hover:bg-[#ececec]">
         <PenSquare size={17} /> 新聊天
       </button>
@@ -211,7 +180,7 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
       {renameError && <div role="alert" className="px-2 text-xs text-red-700">{renameError}</div>}
       {archiveError && <div role="alert" className="px-2 text-xs text-red-700">{archiveError}</div>}
 
-      {!searchOpen && pinned.length > 0 && (
+      {pinned.length > 0 && (
         <div>
           <div className="text-xs font-medium mb-2 px-2 text-[#8f8f8f]">置顶</div>
           {loadingSessions ? (
@@ -253,7 +222,7 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
           <div role="alert" className="text-sm text-red-700 px-2 py-4">无法加载工作空间。</div>
         ) : visibleWorkspaces.length === 0 ? (
           <div className="text-sm text-gray-500 text-center py-4">
-            {query ? '没有匹配的工作空间' : '暂无工作空间'}
+            暂无工作空间
           </div>
         ) : (
           <div className="space-y-0.5">
@@ -283,7 +252,7 @@ export default function WorkspaceSelector({ searchOpen }: { searchOpen: boolean 
             {recent.map(renderSession)}
             {visibleSessions.length === 0 && (
               <div className="text-sm text-gray-500 text-center py-4">
-                {query ? '没有匹配的会话' : '暂无会话'}
+                暂无会话
               </div>
             )}
           </div>
