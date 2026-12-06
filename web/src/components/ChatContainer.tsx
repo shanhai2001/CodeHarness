@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown, ChevronDown } from 'lucide-react';
+import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown } from 'lucide-react';
 import { useAppStore } from '../store';
 import { useSessionMessages } from '../hooks/useApi';
 import { useAgentConversation } from '../hooks/useAgentConversation';
@@ -8,6 +8,7 @@ import { getModelOptions } from '../services/api';
 import MessageList from './MessageList';
 import RunStatus from './RunStatus';
 import QuestionDialog from './QuestionDialog';
+import ComposerSettings from './ComposerSettings';
 import type { AgentMode, Message, ReasoningEffort } from '../types';
 
 interface SpeechResultEvent extends Event {
@@ -337,33 +338,18 @@ export default function ChatContainer() {
               }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[#f1f1f1]"><Folder size={16} />插入工作空间路径</button>
             </div>}
           </div>
-          <div className="relative min-w-0 shrink-0">
-            <label htmlFor="agent-mode" className="sr-only">权限模式</label>
-            <select id="agent-mode" value={currentWorkspace ? (isLoading && agent.runMode ? agent.runMode : mode) : 'read-only'} disabled={!currentWorkspace || isLoading} onChange={(event) => setMode(event.target.value as AgentMode)} title={(isLoading && agent.runMode ? agent.runMode : mode) === 'workspace-write' ? '可修改工作区文件，不执行命令' : '只读工作区文件'} className="max-w-[104px] appearance-none rounded-full py-2 pl-3 pr-7 text-sm text-[#555] hover:bg-[#f1f1f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#555] disabled:opacity-60 sm:max-w-none">
-              <option value="read-only">{currentWorkspace ? '只读' : '默认'}</option>
-              <option value="workspace-write">自动</option>
-            </select>
-            <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#777]" />
-          </div>
-          <div className="relative min-w-0 shrink">
-            <label htmlFor="agent-model" className="sr-only">模型</label>
-            <select id="agent-model" aria-label="模型" value={isLoading && agent.runModel ? agent.runModel : model} disabled={isLoading || !modelOptions.data?.models.length} onChange={(event) => { setModel(event.target.value); }} title={modelOptions.isError ? '无法加载模型配置' : (isLoading && agent.runModel ? agent.runModel : model) || '选择模型'} className="max-w-[100px] appearance-none truncate rounded-full py-2 pl-3 pr-7 text-sm text-[#555] hover:bg-[#f1f1f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#555] disabled:opacity-60 sm:max-w-[200px]">
-              {!modelOptions.data?.models.length && <option value="">{modelOptions.isError ? '模型不可用' : modelOptions.isLoading ? '加载模型…' : '未配置模型'}</option>}
-              {agent.runModel && !modelOptions.data?.models.some((item) => item.id === agent.runModel) && <option value={agent.runModel}>{agent.runModel}</option>}
-              {modelOptions.data?.models.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
-            </select>
-            <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#777]" />
-          </div>
-          {(modelOptions.data?.models.find((item) => item.id === (isLoading && agent.runModel ? agent.runModel : model))?.reasoning?.options.length || (isLoading && agent.runEffort)) ? <div className="relative shrink-0">
-            <label htmlFor="agent-effort" className="sr-only">思考强度</label>
-            <select id="agent-effort" aria-label="思考强度" aria-describedby="agent-effort-help" value={isLoading && agent.runModel ? agent.runEffort || '' : effort} disabled={isLoading || !(modelOptions.data?.models.find((item) => item.id === model)?.reasoning?.options.length)} onChange={(event) => changeEffort(event.target.value as ReasoningEffort | '')} title="思考强度由模型提供商支持情况决定" className="max-w-[110px] appearance-none truncate rounded-full py-2 pl-3 pr-7 text-sm text-[#555] hover:bg-[#f1f1f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#555] disabled:opacity-60 sm:max-w-none">
-              <option value="">默认思考</option>
-              {isLoading && agent.runEffort && !modelOptions.data?.models.find((item) => item.id === agent.runModel)?.reasoning?.options.some((option) => option.id === agent.runEffort) && <option value={agent.runEffort}>{agent.runEffort}</option>}
-              {(modelOptions.data?.models.find((item) => item.id === (isLoading && agent.runModel ? agent.runModel : model))?.reasoning?.options || []).map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-            </select>
-            <span id="agent-effort-help" className="sr-only">仅显示后端配置中声明支持的思考强度。</span>
-            <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#777]" />
-          </div> : null}
+          <ComposerSettings
+            mode={currentWorkspace ? (isLoading && agent.runMode ? agent.runMode : mode) : 'read-only'}
+            onModeChange={setMode}
+            model={isLoading && agent.runModel ? agent.runModel : model}
+            onModelChange={setModel}
+            models={modelOptions.data?.models || []}
+            effort={isLoading && agent.runModel ? agent.runEffort || '' : effort}
+            onEffortChange={changeEffort}
+            disabled={isLoading}
+            hasWorkspace={!!currentWorkspace}
+            modelError={modelOptions.isError}
+          />
           <div className="flex-1" />
           {SpeechRecognition && <button type="button" onClick={toggleDictation} disabled={isLoading} aria-label={isListening ? '停止语音输入' : '语音输入'} title={isListening ? '停止语音输入' : '语音输入（使用浏览器语音识别）'} className="p-2 rounded-full hover:bg-[#f1f1f1] disabled:opacity-40">
             {isListening ? <Square size={20} /> : <Mic size={20} />}
