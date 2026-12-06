@@ -1,7 +1,6 @@
 """LangGraph StateGraph builder for agent execution."""
 from functools import partial
 
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import StateGraph
 
 from codeharness.agent.events import EventBus
@@ -21,6 +20,7 @@ class AgentGraphBuilder:
         tool_registry: ToolRegistry,
         tool_executor: ToolExecutor,
         event_bus: EventBus,
+        stream_model: bool = False,
     ) -> None:
         """
         Initialize graph builder.
@@ -35,8 +35,9 @@ class AgentGraphBuilder:
         self.tool_registry = tool_registry
         self.tool_executor = tool_executor
         self.event_bus = event_bus
+        self.stream_model = stream_model
 
-    def build(self, checkpoint_path: str | None = None):
+    def build(self, checkpoint_path: str | None = None, checkpointer=None):
         """
         Build the agent StateGraph.
 
@@ -55,6 +56,7 @@ class AgentGraphBuilder:
             model_provider=self.model_provider,
             tool_registry=self.tool_registry,
             event_bus=self.event_bus,
+            stream_model=self.stream_model,
         )
 
         tool_fn = partial(
@@ -91,9 +93,7 @@ class AgentGraphBuilder:
             },
         )
 
-        # Compile with checkpointer
-        checkpointer = None
         if checkpoint_path:
-            checkpointer = AsyncSqliteSaver.from_conn_string(checkpoint_path)
+            raise ValueError("Open the SQLite checkpointer before building the graph")
 
         return workflow.compile(checkpointer=checkpointer)

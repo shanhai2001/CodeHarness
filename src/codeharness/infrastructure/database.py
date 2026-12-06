@@ -1,6 +1,8 @@
 """Database connection and engine management."""
 from pathlib import Path
 from typing import AsyncIterator
+import re
+import sqlite3
 
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
@@ -27,6 +29,43 @@ class Database:
         """Initialize database engine and create tables."""
         # Ensure parent directory exists
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Existing SQLite databases need the session workspace constraint relaxed.
+        if self.db_path.exists():
+            with sqlite3.connect(self.db_path) as db:
+                agent_columns = db.execute("PRAGMA table_info(agent_runs)").fetchall()
+                wanted = {"resume_tool_call_id": "VARCHAR", "model_id": "VARCHAR", "reasoning_effort": "VARCHAR", "omit_temperature": "BOOLEAN NOT NULL DEFAULT 0"}
+                if agent_columns and any(name not in {c[1] for c in agent_columns} for name in wanted):
+                    db.execute("BEGIN IMMEDIATE")
+                    agent_columns = db.execute("PRAGMA table_info(agent_runs)").fetchall()
+                    existing = {c[1] for c in agent_columns}
+                    for name, column_type in wanted.items():
+                        if name not in existing:
+                            db.execute(f"ALTER TABLE agent_runs ADD COLUMN {name} {column_type}")
+                    db.commit()
+                columns = db.execute("PRAGMA table_info(sessions)").fetchall()
+                if any(c[1] == "workspace_id" and c[3] for c in columns):
+                    db.execute("PRAGMA foreign_keys=OFF")
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone()[0]
+                        updated, count = re.subn(r'(workspace_id\s+\w+)\s+NOT NULL', r'\1', sql, count=1, flags=re.I)
+                        if count != 1:
+                            raise RuntimeError("Cannot safely migrate sessions schema")
+                        objects = db.execute("SELECT sql FROM sqlite_master WHERE tbl_name='sessions' AND type IN ('index', 'trigger') AND sql IS NOT NULL").fetchall()
+                        updated = re.sub(r'CREATE TABLE\s+[^\s(]+', 'CREATE TABLE sessions_new', updated, count=1, flags=re.I)
+                        db.execute(updated)
+                        db.execute("INSERT INTO sessions_new SELECT * FROM sessions")
+                        db.execute("DROP TABLE sessions")
+                        db.execute("ALTER TABLE sessions_new RENAME TO sessions")
+                        for (statement,) in objects:
+                            db.execute(statement)
+                        if db.execute("PRAGMA foreign_key_check").fetchone():
+                            raise RuntimeError("Foreign key check failed during session migration")
+                        db.commit()
+                    except Exception:
+                        db.rollback()
+                        raise
 
         # Create async engine
         database_url = f"sqlite+aiosqlite:///{self.db_path}"

@@ -54,38 +54,17 @@ export interface CreateRunRequest {
 }
 
 export type AgentMode = 'read-only' | 'workspace-write';
-export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | '';
-
-// New model reasoning types (Phase 4)
-export interface ReasoningOption {
-  id: string;
-  label: string;
-}
-
-export interface ReasoningConfig {
-  options: ReasoningOption[];
-  default_option?: string;
-}
-
-export interface ModelInfo {
-  id: string;
-  provider_id: string;
-  display_name: string;
-  reasoning?: ReasoningConfig;
-}
-
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export interface ModelOptions {
   default_model: string | null;
-  models: ModelInfo[];
+  models: { id: string; provider_id: string; display_name: string; reasoning?: { options: { id: ReasoningEffort; label: string }[]; default_option?: ReasoningEffort } }[];
 }
-
 export interface AgentQuestion {
   tool_call_id: string;
   question: string;
   kind: 'text' | 'single_choice' | 'multi_choice';
   options: string[];
 }
-
 export interface AgentRun {
   run_id: string;
   session_id: string;

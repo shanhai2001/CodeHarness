@@ -1,5 +1,7 @@
 """OpenAI model provider implementation."""
-from typing import AsyncIterator
+import copy
+import json
+from typing import AsyncGenerator, AsyncIterator
 
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
@@ -21,38 +23,28 @@ class OpenAIProvider:
             base_url: Base URL for API
             model: Model name
         """
-        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        # Network failures can leave request state unknown; do not replay automatically.
+        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0)
         self.model = model
-        self.reasoning_effort = None
+        self.reasoning_effort: str | None = None
         self.omit_temperature = False
 
     def supported_reasoning_controls(self) -> set[str]:
-        """
-        Return supported reasoning control types.
-
-        OpenAI Chat Completions API supports effort-based reasoning control
-        via the reasoning_effort parameter.
-
-        Returns:
-            {"effort"} - Only effort levels are supported
-        """
         return {"effort"}
 
-    def with_options(self, model: str, reasoning_effort: str | None, omit_temperature: bool):
-        """Return a run-specific provider without changing the shared client."""
-        from copy import copy
+    def _apply_options(self, params: dict) -> None:
+        if self.reasoning_effort is not None:
+            params["reasoning_effort"] = self.reasoning_effort
+        if self.reasoning_effort is not None or self.omit_temperature:
+            params.pop("temperature", None)
 
-        provider = copy(self)
+    def with_options(self, model: str, reasoning_effort: str | None, omit_temperature: bool = False) -> "OpenAIProvider":
+        """Create an isolated run configuration while sharing the HTTP client."""
+        provider = copy.copy(self)
         provider.model = model
         provider.reasoning_effort = reasoning_effort
         provider.omit_temperature = omit_temperature
         return provider
-
-    def _apply_options(self, params: dict) -> None:
-        if self.omit_temperature:
-            params.pop("temperature", None)
-        if self.reasoning_effort is not None:
-            params["reasoning_effort"] = self.reasoning_effort
 
     async def generate(
         self,
@@ -72,10 +64,13 @@ class OpenAIProvider:
             "temperature": temperature,
         }
 
-        self._apply_options(params)
-
         if max_tokens:
             params["max_tokens"] = max_tokens
+
+        if self.reasoning_effort is not None:
+            params["reasoning_effort"] = self.reasoning_effort
+        if self.reasoning_effort is not None or self.omit_temperature:
+            params.pop("temperature", None)
 
         if tools:
             params["tools"] = tools
@@ -135,10 +130,13 @@ class OpenAIProvider:
             "stream": True,
         }
 
-        self._apply_options(params)
-
         if max_tokens:
             params["max_tokens"] = max_tokens
+
+        if self.reasoning_effort is not None:
+            params["reasoning_effort"] = self.reasoning_effort
+        if self.reasoning_effort is not None or self.omit_temperature:
+            params.pop("temperature", None)
 
         if tools:
             params["tools"] = tools
@@ -152,6 +150,69 @@ class OpenAIProvider:
                 delta = chunk.choices[0].delta
                 if delta.content:
                     yield delta.content
+
+    async def stream_response(
+        self, messages: list[ModelMessage], tools: list[dict] | None = None,
+        temperature: float = 0.7, max_tokens: int | None = None,
+    ) -> AsyncGenerator[str | ModelResponse, None]:
+        """Yield text deltas, then the complete response including tool calls.
+
+        An interrupted stream raises; incomplete tool calls are never returned for execution.
+        """
+        params = {"model": self.model, "messages": [self._convert_message(m) for m in messages],
+                  "temperature": temperature, "stream": True}
+        if max_tokens is not None:
+            params["max_tokens"] = max_tokens
+        if self.reasoning_effort is not None:
+            params["reasoning_effort"] = self.reasoning_effort
+        if self.reasoning_effort is not None or self.omit_temperature:
+            params.pop("temperature", None)
+        if tools:
+            params["tools"] = tools
+            params["tool_choice"] = "auto"
+        stream = await self.client.chat.completions.create(**params)
+        text_parts: list[str] = []
+        calls: dict[int, dict] = {}
+        finish_reason = None
+        try:
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                delta = choice.delta
+                if delta.content:
+                    text_parts.append(delta.content)
+                    yield delta.content
+                for part in delta.tool_calls or []:
+                    call = calls.setdefault(part.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    if part.id:
+                        call["id"] += part.id
+                    if part.type:
+                        call["type"] = part.type
+                    if part.function:
+                        call["function"]["name"] += part.function.name or ""
+                        call["function"]["arguments"] += part.function.arguments or ""
+                if choice.finish_reason:
+                    finish_reason = choice.finish_reason
+        finally:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                await close()
+        if finish_reason not in {"stop", "tool_calls"}:
+            raise ValueError("Model stream ended without a complete response")
+        if any(not c["id"] or not c["function"]["name"] for c in calls.values()):
+            raise ValueError("Model stream returned an incomplete tool call")
+        if bool(calls) != (finish_reason == "tool_calls"):
+            raise ValueError("Model stream returned inconsistent tool calls")
+        for call in calls.values():
+            try:
+                arguments = json.loads(call["function"]["arguments"])
+            except (ValueError, TypeError) as error:
+                raise ValueError("Model stream returned invalid tool arguments") from error
+            if not isinstance(arguments, dict):
+                raise ValueError("Model stream tool arguments must be an object")
+        yield ModelResponse(content="".join(text_parts) or None, tool_calls=[calls[i] for i in sorted(calls)] or None,
+                            usage=None, finish_reason=finish_reason)
 
     def _convert_message(self, msg: ModelMessage) -> dict:
         """Convert ModelMessage to OpenAI format."""

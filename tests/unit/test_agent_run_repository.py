@@ -1,0 +1,56 @@
+"""Agent run metadata and stream event persistence."""
+import asyncio
+import sqlite3
+from datetime import datetime
+
+import pytest
+
+from codeharness.infrastructure.database import Database
+from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
+from codeharness.infrastructure.repositories import RunRepository, SessionRepository
+from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
+
+
+@pytest.mark.asyncio
+async def test_mode_and_events_survive_independent_sessions(tmp_path):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    now = datetime.now()
+    try:
+        async with db.get_session() as session:
+            await SessionRepository(session).create(Session(id="s", workspace_id=None, agent_id="default", thread_id="t", title="test", created_at=now, updated_at=now))
+            await RunRepository(session).create(Run(id="r", session_id="s", status=RunStatus.CREATED, user_message="test", result=None, error=None, usage_total_tokens=None, created_at=now, updated_at=now))
+            await AgentRunRepository(session).create("r", PermissionMode.READ_ONLY)
+            await session.commit()
+
+        async def append(value):
+            async with db.get_session() as session:
+                await AgentRunRepository(session).append_events("r", [("delta", {"text": value})])
+
+        await asyncio.gather(append("one"), append("two"))
+        async with db.get_session() as session:
+            repo = AgentRunRepository(session)
+            assert await repo.mode("r") == PermissionMode.READ_ONLY
+            events = await repo.events_after("r", 0)
+            assert [e["sequence"] for e in events] == [1, 2]
+            assert {e["data"]["text"] for e in events} == {"one", "two"}
+            assert len(await repo.events_after("r", 1)) == 1
+            assert await repo.claim_new("r")
+            assert not await repo.claim_new("r")
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_existing_agent_runs_gain_answer_identity_column(tmp_path):
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE agent_runs (run_id TEXT PRIMARY KEY, permission_mode TEXT NOT NULL, resume_answer TEXT)")
+        connection.execute("INSERT INTO agent_runs VALUES ('old', 'read-only', NULL)")
+    db = Database(path)
+    await db.initialize()
+    await db.close()
+    with sqlite3.connect(path) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(agent_runs)")}
+        assert {"resume_tool_call_id", "model_id", "reasoning_effort", "omit_temperature"} <= columns
+        assert connection.execute("SELECT permission_mode FROM agent_runs WHERE run_id='old'").fetchone()[0] == "read-only"

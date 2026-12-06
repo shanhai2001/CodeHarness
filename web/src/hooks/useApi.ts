@@ -1,0 +1,139 @@
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import * as api from '../services/api';
+import type { CreateWorkspaceRequest, CreateRunRequest } from '../types';
+
+// Workspaces
+export function useWorkspaces() {
+  return useQuery({
+    queryKey: ['workspaces'],
+    queryFn: api.getWorkspaces,
+  });
+}
+
+export function useWorkspace(id: string) {
+  return useQuery({
+    queryKey: ['workspaces', id],
+    queryFn: () => api.getWorkspace(id),
+    enabled: !!id,
+  });
+}
+
+export function useCreateWorkspace() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (data: CreateWorkspaceRequest) => api.createWorkspace(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+    },
+  });
+}
+
+// Sessions
+export function useSessions(workspaceId: string, limit = 10) {
+  return useQuery({
+    queryKey: ['sessions', workspaceId, limit],
+    queryFn: () => api.getSessions(workspaceId, limit),
+    enabled: !!workspaceId,
+  });
+}
+
+export function useRecentSessions() {
+  return useQuery({ queryKey: ['recent-sessions'], queryFn: api.getRecentSessions });
+}
+
+export function useArchivedSessions(enabled: boolean) {
+  return useQuery({ queryKey: ['archived-sessions'], queryFn: api.getArchivedSessions, enabled });
+}
+
+export function useSetSessionArchive() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ workspaceId, sessionId, archived }: { workspaceId: string; sessionId: string; archived: boolean }) => api.setSessionArchive(workspaceId, sessionId, archived),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['recent-sessions'] });
+      queryClient.invalidateQueries({ queryKey: ['archived-sessions'] });
+      queryClient.invalidateQueries({ queryKey: ['session-search'] });
+    },
+  });
+}
+
+export function useSessionMessages(workspaceId: string, sessionId: string) {
+  return useQuery({
+    queryKey: ['messages', workspaceId, sessionId],
+    queryFn: () => api.getSessionMessages(workspaceId, sessionId),
+    enabled: !!workspaceId && !!sessionId,
+  });
+}
+
+export function useSearchSessions(query: string) {
+  return useQuery({
+    queryKey: ['session-search', query],
+    queryFn: () => api.searchSessions(query),
+    enabled: !!query,
+  });
+}
+
+export function useRenameSession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ workspaceId, sessionId, title }: { workspaceId: string; sessionId: string; title: string }) => api.renameSession(workspaceId, sessionId, title),
+    onSuccess: (session) => {
+      queryClient.invalidateQueries({ queryKey: ['sessions', session.workspace_id] });
+      queryClient.invalidateQueries({ queryKey: ['recent-sessions'] });
+      queryClient.invalidateQueries({ queryKey: ['session-search'] });
+    },
+  });
+}
+
+// Runs
+export function useCreateRun(workspaceId: string) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (data: CreateRunRequest) => api.createRun(workspaceId, data),
+    onSuccess: (run) => {
+      // Invalidate queries to refresh session list and messages
+      queryClient.invalidateQueries({ queryKey: ['sessions', workspaceId] });
+      queryClient.invalidateQueries({ queryKey: ['recent-sessions'] });
+      queryClient.invalidateQueries({ queryKey: ['messages', workspaceId, run.session_id] });
+    },
+  });
+}
+
+export function useRun(workspaceId: string, runId: string) {
+  return useQuery({
+    queryKey: ['runs', workspaceId, runId],
+    queryFn: () => api.getRun(workspaceId, runId),
+    enabled: !!workspaceId && !!runId,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      // Poll while running
+      if (data?.status === 'RUNNING' || data?.status === 'CREATED') {
+        return 2000; // Poll every 2 seconds
+      }
+      return false; // Stop polling
+    },
+  });
+}
+
+export function useCancelRun(workspaceId: string) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (runId: string) => api.cancelRun(workspaceId, runId),
+    onSuccess: (_, runId) => {
+      queryClient.invalidateQueries({ queryKey: ['runs', workspaceId, runId] });
+      queryClient.invalidateQueries({ queryKey: ['messages', workspaceId] });
+    },
+  });
+}
+
+// Health
+export function useHealth() {
+  return useQuery({
+    queryKey: ['health'],
+    queryFn: api.healthCheck,
+    refetchInterval: 30000, // Check every 30 seconds
+  });
+}

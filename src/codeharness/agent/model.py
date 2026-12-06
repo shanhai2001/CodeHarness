@@ -1,6 +1,6 @@
 """Model provider interface and implementations."""
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Protocol
+from typing import Any, AsyncGenerator, AsyncIterator, Protocol
 
 
 @dataclass
@@ -55,6 +55,13 @@ class ModelProvider(Protocol):
         Returns:
             Model response
         """
+        ...
+
+    def stream_response(
+        self, messages: list[ModelMessage], tools: list[dict] | None = None,
+        temperature: float = 0.7, max_tokens: int | None = None,
+    ) -> AsyncGenerator[str | ModelResponse, None]:
+        """Yield text deltas followed by one complete model response."""
         ...
 
     async def generate_stream(

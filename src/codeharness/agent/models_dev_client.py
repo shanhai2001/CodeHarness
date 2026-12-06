@@ -88,7 +88,7 @@ class ModelsDevClient:
             logger.warning("Failed to load Models.dev cache: %s", e)
             return None
 
-    def save_cache(self, data: dict[str, Any]) -> bool:
+    def save_cache(self, data: dict[str, Any], providers: list[str] | None = None) -> bool:
         """
         Save capabilities to cache file atomically.
 
@@ -103,9 +103,11 @@ class ModelsDevClient:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
 
             # Prepare cache entry with timestamp
+            previous = self.load_cache()
             cache = {
                 "timestamp": time.time(),
                 "data": data,
+                "providers": providers if providers is not None else (previous or {}).get("providers", []),
             }
 
             # Atomic write: write to temp file, then rename
@@ -121,12 +123,24 @@ class ModelsDevClient:
             logger.error("Failed to save Models.dev cache: %s", e)
             return False
 
+    async def ensure_provider(self, provider_id: str) -> bool:
+        """Refresh once when a configured provider has not been seen before."""
+        cache = self.load_cache()
+        providers = (cache or {}).get("providers", [])
+        if not isinstance(providers, list):
+            providers = []
+        if provider_id in providers:
+            return True
+        data = await self.fetch_capabilities()
+        if data is None:
+            return False
+        return self.save_cache(data, [*providers, provider_id])
+
     async def get_capabilities(self, force_refresh: bool = False) -> dict[str, Any] | None:
         """Use the saved catalog until an explicit refresh is requested."""
         if not force_refresh:
             cache = self.load_cache()
-            if cache is not None:
-                return cache["data"]
+            return cache["data"] if cache is not None else None
 
         # Fetch from API
         logger.info("Fetching Models.dev capabilities from API")

@@ -67,7 +67,7 @@ class Session:
     """Session entity."""
 
     id: str
-    workspace_id: str
+    workspace_id: str | None
     agent_id: str
     thread_id: str
     title: str | None

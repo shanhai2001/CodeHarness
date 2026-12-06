@@ -89,7 +89,7 @@ async def run_agent(workspace_path: Path, prompt: str, model: str, api_key: str)
             model_provider = OpenAIProvider(api_key=api_key, model=model)
 
             # Setup tool executor
-            tool_executor = ToolExecutor(tool_registry)
+            tool_executor = ToolExecutor(tool_registry, permission_mode=config.workspace.permission_mode)
 
             # Setup event bus with handlers
             event_bus = EventBus()
@@ -208,11 +208,12 @@ def interactive(workspace: str | None, model: str) -> None:
                         id=workspace_id,
                         name="Default Workspace",
                         root_path=str(workspace_path),
-                        permission_mode=PermissionMode.WORKSPACE_WRITE,
+                        permission_mode=PermissionMode(config.workspace.permission_mode),
                         created_at=datetime.now(),
                     )
                     await workspace_repo.create(workspace_model)
                     await db_session.commit()
+                    existing = workspace_model
 
                 # Setup components
                 session_repo = SessionRepository(db_session)
@@ -224,7 +225,7 @@ def interactive(workspace: str | None, model: str) -> None:
                     tool_registry.register(tool)
 
                 model_provider = OpenAIProvider(api_key=api_key, model=model)
-                tool_executor = ToolExecutor(tool_registry)
+                tool_executor = ToolExecutor(tool_registry, permission_mode=existing.permission_mode)
                 event_bus = EventBus()
 
                 # Create service V2

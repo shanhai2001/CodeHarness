@@ -1,15 +1,19 @@
 """LangGraph nodes for agent execution."""
 from datetime import datetime
+from contextlib import aclosing
+from langgraph.types import interrupt
 
 from codeharness.agent.events import Event, EventBus, EventType
 from codeharness.agent.langchain_utils import (
     langchain_to_model_message,
     model_message_to_langchain,
 )
-from codeharness.agent.model import ModelMessage, ModelProvider
+from codeharness.agent.model import ModelMessage, ModelProvider, ModelResponse
+from codeharness.agent.session_manager import ContextWindowManager
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutor
-from codeharness.agent.tool_parser import parse_tool_calls, tool_definition_to_openai
+from codeharness.agent.tool_parser import parse_tool_calls, tool_definition_to_openai, validate_tool_arguments
+from codeharness.workspace.tools import ToolDefinition
 from codeharness.workspace.tools import ToolRegistry
 
 
@@ -18,6 +22,7 @@ async def model_node(
     model_provider: ModelProvider,
     tool_registry: ToolRegistry,
     event_bus: EventBus,
+    stream_model: bool = False,
 ) -> dict:
     """
     Call the LLM model with current state.
@@ -31,6 +36,9 @@ async def model_node(
     Returns:
         State updates (messages, pending_tool_calls, etc.)
     """
+    if ContextWindowManager(max_tokens=8000).should_trim(state["messages"]):
+        raise ValueError("Estimated context exceeds the token budget; no messages were discarded")
+
     # Publish event
     event_bus.publish(
         Event(
@@ -48,10 +56,18 @@ async def model_node(
     openai_tools = [tool_definition_to_openai(td) for td in tool_definitions]
 
     # Call model
-    response = await model_provider.generate(
-        messages=model_messages,
-        tools=openai_tools if openai_tools else None,
-    )
+    if stream_model:
+        response = None
+        async with aclosing(model_provider.stream_response(messages=model_messages, tools=openai_tools or None)) as stream:
+            async for item in stream:
+                if isinstance(item, str):
+                    event_bus.publish(Event(type=EventType.MODEL_STREAM_CHUNK, timestamp=datetime.utcnow(), data={"run_id": state["run_id"], "text": item}))
+                elif isinstance(item, ModelResponse):
+                    response = item
+        if response is None:
+            raise ValueError("Model stream ended without a complete response")
+    else:
+        response = await model_provider.generate(messages=model_messages, tools=openai_tools or None)
 
     # Create assistant message
     assistant_message = ModelMessage(
@@ -113,7 +129,8 @@ async def tool_node(
     """
     tool_messages = []
 
-    for tool_call in state["pending_tool_calls"]:
+    # Allow a checkpoint between tools before an interrupt can occur.
+    for tool_call in state["pending_tool_calls"][:1]:
         # Publish start event
         event_bus.publish(
             Event(
@@ -127,11 +144,23 @@ async def tool_node(
             )
         )
 
+        context = {"run_id": state["run_id"], "session_id": state["session_id"]}
+        if tool_call.name == "ask_user" and tool_executor.authorize(tool_call, state["workspace_id"]).action == "allow":
+            tool = tool_executor.tool_registry.get("ask_user")
+            try:
+                question = validate_tool_arguments(ToolDefinition(tool.name, tool.description, tool.parameters), tool_call.arguments)
+                if question["kind"] != "text" and not question["options"]:
+                    raise ValueError("Choice questions require options")
+            except (ValueError, TypeError):
+                question = None
+            if question is not None:
+                context["user_answer"] = interrupt({"tool_call_id": tool_call.id, **question})
+
         # Execute tool
         result = await tool_executor.execute(
             tool_call,
             workspace_id=state["workspace_id"],
-            context={"run_id": state["run_id"], "session_id": state["session_id"]},
+            context=context,
         )
 
         # Create tool result message
@@ -175,7 +204,7 @@ async def tool_node(
 
     return {
         "messages": tool_messages,
-        "pending_tool_calls": [],
+        "pending_tool_calls": state["pending_tool_calls"][1:],
     }
 
 

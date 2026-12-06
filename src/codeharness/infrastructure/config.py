@@ -149,7 +149,7 @@ class WorkspaceConfig(BaseSettings):
         return path
 
 
-class DatabaseConfig(BaseSettings):
+class DatabaseConfig(BaseModel):
     """Database configuration."""
 
     path: Path = Field(

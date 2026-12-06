@@ -49,7 +49,7 @@ class AnswerQuestion(BaseModel):
     answer: str | list[str]
 
 
-def make_agent_router(get_database: Callable, get_provider: Callable, get_model_config: Callable = lambda: None) -> APIRouter:
+def make_agent_router(get_database: Callable, get_provider: Callable, get_model_config: Callable = lambda: None, get_data_dir: Callable = lambda: Path.home() / ".codeharness") -> APIRouter:
     router = APIRouter()
     tasks: dict[str, asyncio.Task] = {}
 
@@ -90,7 +90,7 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
         controls = getattr(provider, "supported_reasoning_controls", lambda: set())()
         if not callable(getattr(provider, "with_options", None)):
             controls = set()
-        registry = ModelRegistry(Path.home() / ".codeharness", supported_controls=controls)
+        registry = ModelRegistry(get_data_dir(), supported_controls=controls)
         try:
             await registry.load_capabilities(force_refresh)
         except Exception as exc:

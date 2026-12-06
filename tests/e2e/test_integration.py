@@ -9,7 +9,7 @@ from codeharness.agent.model import ModelMessage, ModelResponse, ModelUsage
 from codeharness.agent.openai_provider import OpenAIProvider
 from codeharness.agent.service import AgentService, RunRequest
 from codeharness.agent.tool_executor import ToolExecutor
-from codeharness.infrastructure.models import RunStatus
+from codeharness.infrastructure.models import PermissionMode, RunStatus
 from codeharness.infrastructure.repositories import RunRepository, SessionRepository
 from codeharness.workspace.builtin_tools import create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
@@ -169,7 +169,7 @@ async def test_end_to_end_write_file(tmp_path: Path):
     )
 
     event_bus = EventBus()
-    tool_executor = ToolExecutor(tool_registry)
+    tool_executor = ToolExecutor(tool_registry, permission_mode=PermissionMode.WORKSPACE_WRITE)
 
     service = AgentService(
         model_provider=model_provider,

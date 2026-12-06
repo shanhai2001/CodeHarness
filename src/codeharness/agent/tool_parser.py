@@ -1,6 +1,7 @@
 """Tool call parsing and conversion utilities."""
 import json
 from typing import Any
+from jsonschema import Draft202012Validator
 
 from codeharness.workspace.tools import ToolCall, ToolDefinition
 
@@ -80,6 +81,11 @@ def validate_tool_arguments(tool_def: ToolDefinition, arguments: dict[str, Any])
         if param not in arguments:
             raise ValueError(f"Missing required parameter: {param}")
         result[param] = arguments[param]
+
+    validator = Draft202012Validator(schema)
+    error = next(validator.iter_errors(arguments), None)
+    if error is not None:
+        raise ValueError(f"Invalid tool arguments: {error.message}")
 
     # Fill optional parameters with defaults or provided values
     for param, param_schema in properties.items():

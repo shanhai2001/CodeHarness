@@ -5,6 +5,37 @@ from codeharness.workspace.filesystem import FileSystem
 from codeharness.workspace.tools import ToolResult
 
 
+class AskUserTool:
+    """Validate and return a user's answer to an agent question."""
+
+    name = "ask_user"
+    description = "Ask the user a question and wait for an answer"
+    parameters = {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string", "minLength": 1, "maxLength": 2000},
+            "kind": {"type": "string", "enum": ["text", "single_choice", "multi_choice"], "default": "text"},
+            "options": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 20, "default": []},
+        },
+        "required": ["question"],
+        "additionalProperties": False,
+    }
+
+    def execute(self, arguments: dict[str, Any], context: dict[str, Any]) -> ToolResult:
+        answer = context.get("user_answer")
+        kind = arguments["kind"]
+        options = arguments["options"]
+        if kind == "text":
+            valid = isinstance(answer, str) and bool(answer.strip())
+        elif kind == "single_choice":
+            valid = isinstance(answer, str) and answer in options
+        else:
+            valid = isinstance(answer, list) and bool(answer) and all(isinstance(x, str) and x in options for x in answer) and len(set(answer)) == len(answer)
+        if not valid:
+            return ToolResult(status="error", error="Invalid user answer")
+        return ToolResult(status="success", content=answer)
+
+
 class ReadFileTool:
     """Tool for reading file contents."""
 

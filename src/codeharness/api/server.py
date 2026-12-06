@@ -1,4 +1,5 @@
 """FastAPI service for CodeHarness."""
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 import uvicorn
 
 from codeharness.agent.model import ModelMessage, ModelProvider
+from codeharness.agent.models_dev_client import ModelsDevClient
 from codeharness.agent.openai_provider import OpenAIProvider
 from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
 from codeharness.infrastructure.config import CodeHarnessConfig
@@ -121,6 +123,7 @@ async def lifespan(app: FastAPI):
     database = Database(db_path)
     await database.initialize()
 
+    capability_task = None
     # Try to load configuration for model provider
     try:
         app_config = CodeHarnessConfig()
@@ -130,6 +133,9 @@ async def lifespan(app: FastAPI):
                 api_key=app_config.model.api_key,
                 base_url=app_config.model.base_url,
                 model=app_config.model.model,
+            )
+            capability_task = asyncio.create_task(
+                ModelsDevClient(app_config.data_dir).ensure_provider(app_config.model.provider)
             )
             logger.info("Model provider initialized successfully")
         else:
@@ -142,6 +148,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if capability_task is not None:
+            capability_task.cancel()
+            await asyncio.gather(capability_task, return_exceptions=True)
         await database.close()
         database = None
         model_provider = None
@@ -156,7 +165,7 @@ app = FastAPI(
 )
 
 from codeharness.api.agent_runs import make_agent_router
-app.include_router(make_agent_router(lambda: database, lambda: model_provider, lambda: app_config.model if app_config else None))
+app.include_router(make_agent_router(lambda: database, lambda: model_provider, lambda: app_config.model if app_config else None, lambda: getattr(app_config, "data_dir", Path.home() / ".codeharness")))
 
 
 # Workspace endpoints

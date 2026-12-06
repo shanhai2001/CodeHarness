@@ -150,7 +150,7 @@ async def test_get_capabilities_fallback_to_stale(client):
 async def test_get_capabilities_no_cache_no_api(client):
     """Test when both cache and API are unavailable."""
     with patch.object(client, "fetch_capabilities", return_value=None):
-        result = await client.get_capabilities()
+        result = await client.get_capabilities(force_refresh=True)
         assert result is None
 
 
@@ -168,3 +168,23 @@ async def test_old_cache_does_not_trigger_refresh(client):
 def test_invalid_timestamp_is_rejected(client):
     client.cache_file.write_text(json.dumps({"timestamp": "bad", "data": {}}))
     assert client.load_cache() is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_once_per_configured_provider(client):
+    with patch.object(client, "fetch_capabilities", new_callable=AsyncMock, return_value={"openai": {}}) as fetch:
+        assert await client.ensure_provider("openai")
+        assert await client.ensure_provider("openai")
+        assert await client.ensure_provider("other")
+        assert fetch.await_count == 2
+        assert client.load_cache()["providers"] == ["openai", "other"]
+
+
+@pytest.mark.asyncio
+async def test_failed_new_provider_fetch_preserves_cache_and_retries(client):
+    client.save_cache({"old": {}}, ["old"])
+    with patch.object(client, "fetch_capabilities", new_callable=AsyncMock, return_value=None) as fetch:
+        assert not await client.ensure_provider("new")
+        assert not await client.ensure_provider("new")
+        assert fetch.await_count == 2
+        assert client.load_cache()["providers"] == ["old"]
