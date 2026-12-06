@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -266,4 +267,160 @@ class EventTable(Base):
     __table_args__ = (
         UniqueConstraint("run_id", "sequence", name="uq_event_run_sequence"),
         Index("idx_events_run", "run_id", "sequence"),
+    )
+
+
+class MemoryTable(Base):
+    """Long-term memory metadata and candidate approval state."""
+
+    __tablename__ = "memories"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    session_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    scope: Mapped[str] = mapped_column(String, nullable=False, default="project")
+    type: Mapped[str] = mapped_column(String, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_run_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    evidence_refs: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    backend_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    applicable_conditions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_fingerprint: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    last_accessed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    embedding: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('project', 'user')",
+            name="check_memory_scope",
+        ),
+        CheckConstraint(
+            "status IN ('candidate', 'verified', 'deprecated')",
+            name="check_memory_status",
+        ),
+        UniqueConstraint("source_run_id", "content", name="uq_memory_source_content"),
+        Index("idx_memories_workspace_status", "workspace_id", "status", "updated_at"),
+        Index("idx_memories_scope_status", "workspace_id", "scope", "status"),
+    )
+
+
+class ContextSnapshotTable(Base):
+    """Persisted compacted conversation context."""
+
+    __tablename__ = "context_snapshots"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String, ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        String, ForeignKey("runs.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    snapshot_data: Mapped[str] = mapped_column(Text, nullable=False)
+    source_message_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_kept_message_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    previous_snapshot_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    tokens_before: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_after: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index("idx_context_snapshots_session", "session_id", "created_at"),
+    )
+
+
+class MemorySettingsTable(Base):
+    """Single-row long-term memory configuration."""
+
+    __tablename__ = "memory_settings"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default="default")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    embedding_model_config_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    embedding_dimensions: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    extraction_model_config_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    user_scope_id: Mapped[str] = mapped_column(String, nullable=False, default="local")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class MemoryJobTable(Base):
+    """Durable, idempotent completed-run extraction queue."""
+
+    __tablename__ = "memory_jobs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    session_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("runs.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'completed', 'failed')",
+            name="check_memory_job_status",
+        ),
+        Index("idx_memory_jobs_status", "status", "created_at"),
+    )
+
+
+class SkillTable(Base):
+    """Installed skill definition."""
+
+    __tablename__ = "skills"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    version: Mapped[str] = mapped_column(String, nullable=False)
+    definition: Mapped[str] = mapped_column(Text, nullable=False)
+    installed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class McpServerTable(Base):
+    """Persisted MCP server configuration."""
+
+    __tablename__ = "mcp_servers"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    config: Mapped[str] = mapped_column(Text, nullable=False)
+    trusted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index("idx_mcp_servers_enabled", "enabled", "created_at"),
     )

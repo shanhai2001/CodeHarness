@@ -1,5 +1,6 @@
 """FastAPI service for CodeHarness."""
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 import uuid
@@ -12,6 +13,8 @@ import uvicorn
 
 from codeharness.agent.model import ModelMessage, ModelProvider
 from codeharness.agent.provider_service import create_runtime_provider
+from codeharness.context.extraction import MemoryExtractionWorker
+from codeharness.context.mem0_adapter import close_mem0_adapters
 from codeharness.infrastructure.credentials import LocalCredentialStore
 from codeharness.infrastructure.database import Database
 from codeharness.infrastructure.models import PermissionMode, RunStatus, Session, Run, Workspace
@@ -108,6 +111,7 @@ service_config: ServiceConfig | None = None
 database: Database | None = None
 model_provider: ModelProvider | None = None
 app_config: object | None = None
+memory_worker_task: asyncio.Task | None = None
 
 
 def configured_data_dir() -> Path:
@@ -147,7 +151,7 @@ async def default_database_model():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup/shutdown."""
-    global database, model_provider, app_config
+    global database, model_provider, app_config, memory_worker_task
 
     config = service_config or ServiceConfig()
     db_path = Path(config.database_path).expanduser()
@@ -158,10 +162,22 @@ async def lifespan(app: FastAPI):
     # configured_models. Environment-backed model settings are intentionally ignored.
     model_provider = None
     app_config = None
+    memory_worker = MemoryExtractionWorker(
+        session_factory=database.session_factory,
+        data_dir=configured_data_dir(),
+    )
+    memory_worker_task = asyncio.create_task(memory_worker.run())
 
     try:
         yield
     finally:
+        memory_worker.stop()
+        if memory_worker_task is not None:
+            memory_worker_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await memory_worker_task
+        memory_worker_task = None
+        await close_mem0_adapters()
         await database.close()
         database = None
         model_provider = None
@@ -179,6 +195,8 @@ from codeharness.api.agent_runs import make_agent_router
 app.include_router(make_agent_router(lambda: database, configured_data_dir))
 from codeharness.api.settings import make_settings_router
 app.include_router(make_settings_router(lambda: database, configured_data_dir))
+from codeharness.api.memory import make_memory_router
+app.include_router(make_memory_router(lambda: database, configured_data_dir))
 
 
 # Workspace endpoints

@@ -4,9 +4,10 @@ import json
 import logging
 import os
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Literal
 
 try:
     import fcntl
@@ -24,14 +25,21 @@ from codeharness.agent.provider_service import (
     ProviderConnectionError,
     ProviderDiscoveryService,
     confirmed_capability_updates,
+    context_window_for_model,
     create_runtime_provider,
 )
 from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
 from codeharness.agent.tool_executor import ToolExecutionStateUnknown, ToolExecutor
+from codeharness.context.memory import MemoryService
+from codeharness.context.offloading import ReadToolResultTool, ToolResultStore
+from codeharness.context.runtime import MemoryConfigurationError, build_memory_runtime
 from codeharness.infrastructure.credentials import LocalCredentialStore
 from codeharness.infrastructure.database import Database
 from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
 from codeharness.infrastructure.repositories import (
+    ContextSnapshotRepository,
+    MemoryJobRepository,
+    MemoryRepository,
     ModelConfigurationRepository,
     ProviderRepository,
     RunRepository,
@@ -248,21 +256,58 @@ def make_agent_router(
                 raise HTTPException(status_code=404, detail="Run not found")
             return run, conversation, mode
 
-    async def service_for(db, provider, session, workspace_id, mode, bus):
+    async def service_for(
+        db,
+        provider,
+        session,
+        workspace_id,
+        mode,
+        bus,
+        context_window: int = 8000,
+    ):
         registry = ToolRegistry()
         registry.register(AskUserTool())
+        result_store = ToolResultStore(Path(get_data_dir()))
+        registry.register(ReadToolResultTool(result_store))
         if workspace_id is not None:
             workspace = await WorkspaceRepository(session).get(workspace_id)
             if workspace is None:
                 raise ValueError("Workspace not found")
             for tool in create_builtin_tools(FileSystem(Path(workspace.root_path))):
                 registry.register(tool)
-        executor = ToolExecutor(registry, durable_tool_execution_repo=DurableToolExecutionRepository(db), permission_mode=mode)
-        return AgentServiceV2(provider, registry, executor, SessionRepository(session), RunRepository(session), bus,
-                              str(db.db_path.parent / "checkpoints.db"), stream_model=True)
+        try:
+            memory_runtime = await build_memory_runtime(
+                session,
+                Path(get_data_dir()),
+            )
+            memory_service = memory_runtime.service
+        except MemoryConfigurationError as error:
+            logger.warning("Long-term memory is unavailable: %s", error)
+            memory_service = MemoryService(MemoryRepository(session))
+        executor = ToolExecutor(
+            registry,
+            durable_tool_execution_repo=DurableToolExecutionRepository(db),
+            permission_mode=mode,
+        )
+        return AgentServiceV2(
+            provider,
+            registry,
+            executor,
+            SessionRepository(session),
+            RunRepository(session),
+            bus,
+            str(db.db_path.parent / "checkpoints.db"),
+            stream_model=True,
+            context_window=context_window,
+            snapshot_repo=ContextSnapshotRepository(session),
+            memory_service=memory_service,
+            tool_result_store=result_store,
+            memory_job_repo=MemoryJobRepository(session),
+        )
 
     async def work(db: Database, provider, run_id: str, workspace_id: str | None, answer=None):
         bus = EventBus()
+        service = None
         queue: asyncio.Queue = asyncio.Queue()
         for kind in (EventType.MODEL_STARTED, EventType.MODEL_STREAM_CHUNK, EventType.TOOL_STARTED,
                      EventType.TOOL_COMPLETED, EventType.TOOL_FAILED):
@@ -301,14 +346,29 @@ def make_agent_router(
                     selected_model,
                     reasoning_effort,
                     omit_temperature,
-                    _,
+                    provider_config_id,
                 ) = await AgentRunRepository(session).model_settings(run_id)
                 if selected_model is not None:
                     if callable(getattr(provider, "with_options", None)):
                         provider = provider.with_options(selected_model, reasoning_effort, omit_temperature)
                     elif getattr(provider, "model", None) != selected_model or reasoning_effort is not None:
                         raise ValueError("Configured model provider cannot select a model")
-                service = await service_for(db, provider, session, workspace_id, mode, bus)
+                configured_model = (
+                    await ModelConfigurationRepository(session).get(
+                        provider_config_id
+                    )
+                    if provider_config_id
+                    else None
+                )
+                service = await service_for(
+                    db,
+                    provider,
+                    session,
+                    workspace_id,
+                    mode,
+                    bus,
+                    context_window_for_model(configured_model),
+                )
                 if answer is None:
                     result = await service.execute(RunRequest(workspace_path=Path("."), workspace_id=workspace_id,
                                                    session_id=run.session_id, user_message=run.user_message or "",
@@ -327,6 +387,8 @@ def make_agent_router(
                 await session.commit()
             queue.put_nowait(("run.status", {"status": "FAILED"}))
         finally:
+            if service is not None:
+                await service.close()
             queue.put_nowait(None)
             try:
                 await writer
@@ -610,7 +672,7 @@ def make_agent_router(
         try:
             cursor = max(after, int(request.headers.get("last-event-id", "0")))
         except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid event cursor")
+            raise HTTPException(status_code=400, detail="Invalid event cursor") from None
 
         async def stream():
             nonlocal cursor

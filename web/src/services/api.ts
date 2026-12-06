@@ -9,6 +9,10 @@ import type { Message } from '../types';
 import type {
   AgentMode,
   AgentRun,
+  MemoryJob,
+  MemoryRecord,
+  MemorySettings,
+  MemorySettingsMutation,
   ModelOptions,
   ProviderConfiguration,
   ProviderMutation,
@@ -128,6 +132,79 @@ export function refreshConfiguredModel(modelId: string) {
 
 export function deleteConfiguredModel(modelId: string) {
   return agentRequest<void>(`${API_BASE}/settings/models/${modelId}`, { method: 'DELETE' });
+}
+
+export function getMemorySettings() {
+  return agentRequest<MemorySettings>(`${API_BASE}/memory/settings`);
+}
+
+export function updateMemorySettings(data: MemorySettingsMutation) {
+  return agentRequest<MemorySettings>(`${API_BASE}/memory/settings`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+export function getMemories(workspaceId: string) {
+  return agentRequest<{ memories: MemoryRecord[] }>(
+    `${API_BASE}/memory?${new URLSearchParams({ workspace_id: workspaceId })}`,
+  );
+}
+
+export function searchMemories(
+  workspaceId: string,
+  query: string,
+  scope: 'project' | 'user' = 'project',
+) {
+  return agentRequest<{ memories: MemoryRecord[] }>(
+    `${API_BASE}/memory/search?${new URLSearchParams({
+      workspace_id: workspaceId,
+      query,
+      scope,
+      limit: '10',
+    })}`,
+  );
+}
+
+export function rememberMemory(data: {
+  workspace_id: string;
+  content: string;
+  scope: 'project' | 'user';
+  type?: string;
+  applicable_conditions?: string | null;
+}) {
+  return agentRequest<MemoryRecord>(`${API_BASE}/memory`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+export function verifyMemory(memoryId: string, workspaceId: string) {
+  return agentRequest<MemoryRecord>(
+    `${API_BASE}/memory/${memoryId}/verify?${new URLSearchParams({ workspace_id: workspaceId })}`,
+    { method: 'POST' },
+  );
+}
+
+export function deleteMemory(memoryId: string, workspaceId: string) {
+  return agentRequest<void>(
+    `${API_BASE}/memory/${memoryId}?${new URLSearchParams({ workspace_id: workspaceId })}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function getMemoryJobs(workspaceId: string) {
+  return agentRequest<{ jobs: MemoryJob[] }>(
+    `${API_BASE}/memory/jobs?${new URLSearchParams({ workspace_id: workspaceId })}`,
+  );
+}
+
+export function retryMemoryJob(jobId: string) {
+  return agentRequest<MemoryJob>(`${API_BASE}/memory/jobs/${jobId}/retry`, {
+    method: 'POST',
+  });
 }
 
 // Custom error class to distinguish definitive rejections from unknown state

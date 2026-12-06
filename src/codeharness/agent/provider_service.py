@@ -9,7 +9,7 @@ import aiohttp
 from codeharness.agent.model_registry import ModelRegistry
 from codeharness.agent.models_dev_client import ModelsDevClient
 from codeharness.agent.openai_provider import OpenAIProvider
-from codeharness.infrastructure.models import ModelProvider
+from codeharness.infrastructure.models import ConfiguredModel, ModelProvider
 
 
 class ProviderConnectionError(RuntimeError):
@@ -85,6 +85,22 @@ def create_runtime_provider(
         default_headers=headers,
         supported_controls=supported_controls_for(provider),
     )
+
+
+def context_window_for_model(model: ConfiguredModel | None) -> int:
+    """Return a reliable database/model-directory context window or a safe fallback."""
+    metadata = model.metadata if model is not None else None
+    if isinstance(metadata, dict):
+        for key in ("context_window", "context_length", "max_context_tokens"):
+            value = metadata.get(key)
+            if isinstance(value, int) and value > 1600:
+                return value
+        limits = metadata.get("limit")
+        if isinstance(limits, dict):
+            value = limits.get("context")
+            if isinstance(value, int) and value > 1600:
+                return value
+    return 8000
 
 
 class ProviderDiscoveryService:

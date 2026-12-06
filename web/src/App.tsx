@@ -103,7 +103,7 @@ function AppContent() {
         </div>
       </div>
       {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
-      {settingsOpen && <SettingsDialog onClose={closeSettings} theme={theme} onThemeChange={setTheme} />}
+      {settingsOpen && <SettingsDialog onClose={closeSettings} theme={theme} onThemeChange={setTheme} workspaceId={currentWorkspace?.id} />}
       {/* Left Sidebar */}
       {isSidebarOpen && <button aria-label="Close sidebar" onClick={toggleSidebar} className="fixed inset-0 bg-black/30 z-20 sm:hidden" />}
       <div

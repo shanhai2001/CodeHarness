@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
 import aiosqlite
+from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
@@ -17,13 +19,31 @@ from codeharness.agent.langchain_utils import (
     model_message_to_langchain,
 )
 from codeharness.agent.model import ModelMessage, ModelProvider
-from codeharness.agent.session_manager import ContextWindowManager, SessionHistory
 from codeharness.agent.state import AgentState
-from codeharness.agent.tool_executor import ToolExecutor, ToolExecutionStateUnknown
+from codeharness.agent.tool_executor import ToolExecutionStateUnknown, ToolExecutor
+from codeharness.context.compaction import (
+    ContextCompactor,
+    deserialize_messages,
+)
+from codeharness.context.memory import MemoryService
+from codeharness.context.manager import ContextManager
+from codeharness.context.offloading import ToolResultStore
+from codeharness.context.token_counter import (
+    BudgetPlanner,
+    ContextBudgetExceeded,
+    TokenCounter,
+)
 from codeharness.infrastructure.models import Run, RunStatus, Session
-from codeharness.infrastructure.repositories import RunRepository, SessionRepository
-from codeharness.workspace.tools import ToolRegistry
+from codeharness.infrastructure.repositories import (
+    ContextSnapshotRepository,
+    MemoryJobRepository,
+    RunRepository,
+    SessionRepository,
+)
+from codeharness.hooks import HookEvent, HookRegistry
+from codeharness.mcp import McpClientManager
 from codeharness.workspace.builtin_tools import AskUserTool
+from codeharness.workspace.tools import ToolDefinition, ToolRegistry
 
 
 @dataclass
@@ -66,6 +86,15 @@ class AgentServiceV2:
         event_bus: EventBus,
         checkpoint_path: str | None = None,
         stream_model: bool = False,
+        context_window: int = 8000,
+        snapshot_repo: ContextSnapshotRepository | None = None,
+        memory_service: MemoryService | None = None,
+        compaction_threshold: float = 0.7,
+        keep_recent_turns: int = 10,
+        hook_registry: HookRegistry | None = None,
+        mcp_manager: McpClientManager | None = None,
+        tool_result_store: ToolResultStore | None = None,
+        memory_job_repo: MemoryJobRepository | None = None,
     ) -> None:
         """
         Initialize agent service V2.
@@ -86,6 +115,27 @@ class AgentServiceV2:
         self.run_repo = run_repo
         self.event_bus = event_bus
         self.checkpoint_path = checkpoint_path
+        self.context_window = context_window
+        self.snapshot_repo = snapshot_repo
+        self.memory_service = memory_service
+        self.token_counter = TokenCounter(getattr(model_provider, "model", "gpt-4o"))
+        self.budget_planner = BudgetPlanner(context_window=context_window)
+        self.compactor = ContextCompactor(
+            threshold=compaction_threshold,
+            keep_recent_turns=keep_recent_turns,
+            summary_generator=self._summarize,
+        )
+        self.hook_registry = hook_registry
+        self.mcp_manager = mcp_manager
+        self.tool_result_store = tool_result_store
+        self.memory_job_repo = memory_job_repo
+        self.context_manager = ContextManager(
+            snapshot_repo=snapshot_repo,
+            token_counter=self.token_counter,
+            budget_planner=self.budget_planner,
+            compactor=self.compactor,
+            model_id=getattr(model_provider, "model", None),
+        )
 
         # Build graph
         self.graph_builder = AgentGraphBuilder(
@@ -94,8 +144,143 @@ class AgentServiceV2:
             tool_executor=tool_executor,
             event_bus=event_bus,
             stream_model=stream_model,
+            context_window=context_window,
+            hook_registry=hook_registry,
+            tool_result_store=tool_result_store,
+            context_manager=self.context_manager,
         )
         self.graph: Any = self.graph_builder.build()
+
+    async def close(self) -> None:
+        """Release extension connections owned by this runtime."""
+        if self.mcp_manager is not None:
+            await self.mcp_manager.disconnect_all()
+
+    async def _summarize(self, content: str) -> str:
+        """Generate a compact summary through the configured model."""
+        chunks = [content[index : index + 12000] for index in range(0, len(content), 12000)]
+        summaries = []
+        for chunk in chunks:
+            response = await self.model_provider.generate(
+                [
+                    ModelMessage(
+                        role="system",
+                        content=(
+                            "Summarize the earlier coding conversation for future context. "
+                            "Preserve decisions, user preferences, changed files, test results, "
+                            "unresolved work, and safety constraints. Do not include secrets."
+                        ),
+                    ),
+                    ModelMessage(role="user", content=chunk),
+                ],
+                temperature=0,
+            )
+            if not response.content:
+                raise ValueError("Compaction summary was empty")
+            summaries.append(response.content)
+        return "\n\n".join(summaries)
+
+    async def _fit_context(
+        self,
+        messages: list,
+        tools: list,
+        *,
+        session_id: str,
+        run_id: str,
+    ) -> list:
+        prepared = await self.context_manager.prepare(
+            messages,
+            tools,
+            session_id=session_id,
+            run_id=run_id,
+        )
+        return prepared.messages
+
+    async def compact_session(self, session_id: str) -> Any:
+        """Force a durable compaction checkpoint for an existing session."""
+        if self.snapshot_repo is None:
+            raise ValueError("Compaction requires a durable context snapshot repository")
+        session = await self.session_repo.get(session_id)
+        if session is None:
+            raise ValueError(f"Session not found: {session_id}")
+        runs = [
+            run
+            for run in await self.run_repo.list_by_session(
+                session_id,
+                limit=None,
+            )
+            if run.status is RunStatus.COMPLETED
+        ]
+        if not runs:
+            raise ValueError("Session has no completed conversation to compact")
+        runs.sort(key=lambda run: run.created_at)
+        latest_run = runs[-1]
+        messages = []
+        snapshot = await self.snapshot_repo.latest(session_id)
+        if snapshot is not None:
+            messages = deserialize_messages(snapshot.snapshot_data)
+            cutoff_run = await self.run_repo.get(snapshot.run_id)
+            cutoff = cutoff_run.created_at if cutoff_run else None
+        else:
+            cutoff = None
+        for run in runs:
+            if cutoff is not None and run.created_at <= cutoff:
+                continue
+            if run.user_message:
+                messages.append(
+                    model_message_to_langchain(
+                        ModelMessage(role="user", content=run.user_message)
+                    )
+                )
+            if run.result:
+                messages.append(
+                    model_message_to_langchain(
+                        ModelMessage(role="assistant", content=run.result)
+                    )
+                )
+        return await self.context_manager.prepare(
+            messages,
+            self._tool_definitions(),
+            session_id=session_id,
+            run_id=latest_run.id,
+            force=True,
+        )
+
+    def _tool_definitions(self) -> list[ToolDefinition]:
+        """Read tool definitions defensively for mocked and real registries."""
+        try:
+            definitions = self.tool_registry.list_tools()
+        except (AttributeError, TypeError):
+            return []
+        if not isinstance(definitions, list):
+            return []
+        return [
+            definition
+            for definition in definitions
+            if isinstance(definition, ToolDefinition)
+        ]
+
+    async def _save_context_snapshot(self, run_id: str, final_state: dict) -> None:
+        if self.snapshot_repo is None:
+            return
+        run = await self.run_repo.get(run_id)
+        if run is None:
+            return
+        messages = list(
+            final_state.get("context_messages", final_state.get("messages", []))
+        )
+        tools = self._tool_definitions()
+        try:
+            await self.context_manager.save_view(
+                messages,
+                tools,
+                session_id=run.session_id,
+                run_id=run_id,
+            )
+        except ContextBudgetExceeded:
+            # The run itself completed; retain the checkpoint rather than replacing it
+            # with a snapshot that cannot be safely loaded next time.
+            return
 
     @asynccontextmanager
     async def _open_graph(self):
@@ -125,6 +310,31 @@ class AgentServiceV2:
                 continue
         total_tokens = final_state.get("total_tokens", 0)
         await self.run_repo.update_result(run_id, status=RunStatus.COMPLETED, result=assistant_message, total_tokens=total_tokens)
+        if (
+            self.memory_service is not None
+            and self.memory_service.enabled
+            and self.memory_job_repo is not None
+        ):
+            run = await self.run_repo.get(run_id)
+            if run is not None:
+                session = await self.session_repo.get(run.session_id)
+                if session is not None and session.workspace_id is not None:
+                    await self.memory_job_repo.enqueue(
+                        workspace_id=session.workspace_id,
+                        session_id=session.id,
+                        run_id=run_id,
+                    )
+        await self._save_context_snapshot(run_id, final_state)
+        if self.hook_registry is not None:
+            await self.hook_registry.trigger(
+                HookEvent.AFTER_RUN,
+                {
+                    "run_id": run_id,
+                    "status": RunStatus.COMPLETED,
+                    "result": assistant_message,
+                    "total_tokens": total_tokens,
+                },
+            )
         self.event_bus.publish(Event(type=EventType.RUN_COMPLETED, timestamp=datetime.utcnow(), data={"run_id": run_id, "tokens": total_tokens}))
         return ExecutionResult(run_id, RunStatus.COMPLETED, assistant_message, None, total_tokens)
 
@@ -192,11 +402,32 @@ class AgentServiceV2:
                 data={"run_id": run.id, "message": request.user_message},
             )
         )
+        if self.hook_registry is not None:
+            await self.hook_registry.trigger(
+                HookEvent.BEFORE_RUN,
+                {
+                    "run_id": run.id,
+                    "session_id": session.id,
+                    "workspace_id": request.workspace_id,
+                    "user_message": request.user_message,
+                },
+            )
 
         try:
             # Load session history if continuing conversation
             messages = []
             if load_history and request.session_id:
+                snapshot_cutoff = None
+                if self.snapshot_repo is not None:
+                    snapshot = await self.snapshot_repo.latest(session.id)
+                    if snapshot is not None:
+                        try:
+                            messages = deserialize_messages(snapshot.snapshot_data)
+                            cutoff_run = await self.run_repo.get(snapshot.run_id)
+                            snapshot_cutoff = cutoff_run.created_at if cutoff_run else None
+                        except (ValueError, TypeError, KeyError):
+                            messages = []
+                            snapshot_cutoff = None
                 # Load past runs excluding current one to prevent duplication
                 past_runs = await self.run_repo.list_by_session(
                     session.id, limit=None, exclude_run_id=run.id
@@ -207,6 +438,8 @@ class AgentServiceV2:
 
                 # Build message history
                 for past_run in past_runs:
+                    if snapshot_cutoff is not None and past_run.created_at <= snapshot_cutoff:
+                        continue
                     # Add user message
                     if past_run.user_message:
                         user_msg = ModelMessage(role="user", content=past_run.user_message)
@@ -223,11 +456,24 @@ class AgentServiceV2:
 
             # Combine history with new message
             all_messages = messages + [lc_user_message]
-            if ContextWindowManager(max_tokens=8000).should_trim(all_messages):
-                raise ValueError("Estimated context exceeds the token budget; no messages were discarded")
+            if self.memory_service is not None and request.workspace_id is not None:
+                block = await self.memory_service.context_block(
+                    query=request.user_message,
+                    workspace_id=request.workspace_id,
+                    session_id=session.id,
+                )
+                if block:
+                    all_messages.insert(0, HumanMessage(content=block))
+            all_messages = await self._fit_context(
+                all_messages,
+                self._tool_definitions(),
+                session_id=session.id,
+                run_id=run.id,
+            )
 
             initial_state: AgentState = {
                 "messages": all_messages,
+                "context_messages": all_messages,
                 "pending_tool_calls": [],
                 "iteration": 0,
                 "max_iterations": max_iterations,
@@ -250,7 +496,7 @@ class AgentServiceV2:
             # Update run as failed with error
             if isinstance(e, ToolExecutionStateUnknown):
                 error_message = str(e)
-            elif isinstance(e, ValueError) and str(e) == "Estimated context exceeds the token budget; no messages were discarded":
+            elif isinstance(e, ContextBudgetExceeded):
                 error_message = str(e)
             else:
                 error_message = "执行中断，状态未知；请检查运行记录后再操作。"
@@ -260,6 +506,15 @@ class AgentServiceV2:
             await self.run_repo.commit()
 
             # Publish failure
+            if self.hook_registry is not None:
+                await self.hook_registry.trigger(
+                    HookEvent.RUN_FAILED,
+                    {
+                        "run_id": run.id,
+                        "error": error_message,
+                        "exception": type(e).__name__,
+                    },
+                )
             self.event_bus.publish(
                 Event(
                     type=EventType.RUN_FAILED,

@@ -1,11 +1,8 @@
 """Enhanced CLI with Rich rendering and interactive mode."""
-import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Optional
 
-import click
 from rich.console import Console
-from rich.live import Live
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.prompt import Confirm, Prompt
@@ -14,7 +11,6 @@ from rich.table import Table
 from codeharness.agent.events import Event, EventType
 from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
 from codeharness.infrastructure.models import RunStatus
-
 
 console = Console()
 
@@ -34,10 +30,13 @@ class InteractiveSession:
         self.service = service
         self.workspace_path = workspace_path
         self.workspace_id = workspace_id
-        self.session_id: Optional[str] = None
+        self.session_id: str | None = None
         self.turn_count = 0
 
-    async def run(self) -> None:
+    async def run(
+        self,
+        create_run: Callable[[str, str | None], Awaitable[object]] | None = None,
+    ) -> None:
         """Run interactive REPL."""
         console.print(
             Panel.fit(
@@ -70,9 +69,13 @@ class InteractiveSession:
 
             # Process request
             self.turn_count += 1
-            await self._process_turn(user_input)
+            await self._process_turn(user_input, create_run)
 
-    async def _process_turn(self, user_message: str) -> None:
+    async def _process_turn(
+        self,
+        user_message: str,
+        create_run: Callable[[str, str | None], Awaitable[object]] | None = None,
+    ) -> None:
         """
         Process one turn of conversation.
 
@@ -87,12 +90,15 @@ class InteractiveSession:
         ) as progress:
             progress.add_task(description="Thinking...", total=None)
 
-            # Create request
+            if create_run is None:
+                raise RuntimeError("Interactive runs require a durable run factory")
+            run = await create_run(user_message, self.session_id)
             request = RunRequest(
                 workspace_path=self.workspace_path,
                 user_message=user_message,
-                session_id=self.session_id,
+                session_id=run.session_id,
                 workspace_id=self.workspace_id,
+                existing_run_id=run.id,
             )
 
             # Execute (with history if continuing session)
@@ -101,12 +107,10 @@ class InteractiveSession:
                     request,
                     load_history=self.session_id is not None
                 )
-
-                # Save session ID for continuation
-                if not self.session_id:
-                    # Extract session_id from result (need to get it from somewhere)
-                    # For now, use run_id as placeholder
-                    self.session_id = result.run_id
+                while result.status == RunStatus.WAITING_USER and result.question:
+                    answer = self._ask_question(result.question)
+                    result = await self.service.resume_interrupted(result.run_id, answer)
+                self.session_id = run.session_id
             except Exception as e:
                 console.print(f"[bold red]Error:[/bold red] {e}")
                 return
@@ -129,12 +133,43 @@ class InteractiveSession:
                 console.print(
                     f"[dim]Tokens used: {result.total_tokens}[/dim]"
                 )
+        elif result.status == RunStatus.WAITING_USER:
+            console.print(
+                "[yellow]Run is waiting for input. Use "
+                f"`codeharness resume {result.run_id}` to continue later.[/yellow]"
+            )
         else:
             console.print(
                 f"[bold red]Error:[/bold red] {result.error or 'Unknown error'}"
             )
 
         console.print()
+
+    @staticmethod
+    def _ask_question(question: dict):
+        kind = question.get("kind", "text")
+        text = question.get("question", "Input required")
+        options = question.get("options") or []
+        if kind == "approval":
+            return Confirm.ask(text, default=False)
+        if kind == "single_choice":
+            return Prompt.ask(text, choices=list(options))
+        if kind == "multi_choice":
+            console.print(text)
+            for index, option in enumerate(options, start=1):
+                console.print(f"  {index}. {option}")
+            raw = Prompt.ask("Select one or more numbers, separated by commas")
+            indexes = {
+                int(value.strip())
+                for value in raw.split(",")
+                if value.strip().isdigit()
+            }
+            return [
+                option
+                for index, option in enumerate(options, start=1)
+                if index in indexes
+            ]
+        return Prompt.ask(text)
 
 
 def format_event(event: Event) -> str:
