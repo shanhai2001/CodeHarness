@@ -42,7 +42,7 @@ class StartAgentRun(BaseModel):
     session_id: str | None = None
     permission_mode: Literal["read-only", "workspace-write"] = "read-only"
     model_id: str | None = Field(default=None, min_length=1, max_length=200)
-    reasoning_effort: Literal["low", "medium", "high", "xhigh", "on", "off"] | None = None
+    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max", "none", "on", "off"] | None = None
 
 
 class AnswerQuestion(BaseModel):
@@ -117,7 +117,7 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
         for info in infos:
             if info.reasoning:
                 info.reasoning.options = [option for option in info.reasoning.options
-                                          if option.id in {"low", "medium", "high", "xhigh", "on", "off"}]
+                                          if option.id in {"none", "low", "medium", "high", "xhigh", "max", "on", "off"}]
                 if not info.reasoning.options:
                     info.reasoning = None
         return default_model, infos
@@ -255,7 +255,7 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
         default_model, infos = await model_options(provider)
         choices = {info.id: [option.id for option in info.reasoning.options] if info.reasoning else [] for info in infos}
         selected_model = request.model_id or default_model
-        omit_temperature = bool(set(choices.get(selected_model, [])) & {"low", "medium", "high", "xhigh"})
+        omit_temperature = bool(set(choices.get(selected_model, [])) & {"none", "low", "medium", "high", "xhigh", "max"})
         if workspace_id is None and mode != PermissionMode.READ_ONLY:
             raise HTTPException(status_code=400, detail="选择工作空间后才能启用自动模式")
         run_id = str(request.run_id)

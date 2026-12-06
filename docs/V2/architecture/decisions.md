@@ -338,3 +338,8 @@ Web Agent 在运行创建时持久化权限快照；提交回答时，在同一�
 ## ADR-014: 区分兼容协议与目录供应商
 
 OpenAI 兼容接口不必来自 OpenAI。未显式指定供应商时，已知的阿里云百炼服务域名映射到 Models.dev 的 `alibaba-cn`；显式供应商设置优先。百炼适配器对目录声明的思考开关使用 `enable_thinking`，不将开关或 token 预算映射成未经声明的推理强度。运行快照沿用 `reasoning_effort` 字段保存 on/off，恢复时按同一供应商适配器还原。
+
+
+## ADR-015: 按目录声明展示百炼推理强度
+
+百炼 OpenAI 兼容适配器支持 `reasoning_effort` 和 `enable_thinking` 两种控制，仅当 Models.dev 指定模型声明相应方式时暴露。若同时声明开关和 effort，保留关闭状态并展示原生 effort；若 effort 已包含 `none` 则避免重复关闭。未声明的档位和 token 预算不自动推断；显式的供应商默认值仍可通过省略参数使用。

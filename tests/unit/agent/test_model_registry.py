@@ -243,3 +243,16 @@ def test_empty_supported_controls_do_not_enable_effort(sample_capabilities):
     registry = ModelRegistry(Path("/tmp"), supported_controls=set())
     registry._capabilities_cache = sample_capabilities
     assert registry.get_model_info("openai", "gpt-4o").reasoning is None
+
+
+def test_effort_and_toggle_are_combined_without_fabricating_levels(tmp_path):
+    registry = ModelRegistry(tmp_path, supported_controls={'effort', 'toggle'})
+    registry._capabilities_cache = {'alibaba-cn': {'models': {'example': {
+        'reasoning': True,
+        'reasoning_options': [{'type': 'toggle'}, {'type': 'effort', 'values': ['low', 'medium', 'xhigh']}],
+    }}}}
+    options = registry.get_model_info('alibaba-cn', 'example').reasoning.options
+    assert [option.id for option in options] == ['off', 'low', 'medium', 'xhigh']
+    registry._capabilities_cache['alibaba-cn']['models']['example']['reasoning_options'][1]['values'].insert(0, 'none')
+    options = registry.get_model_info('alibaba-cn', 'example').reasoning.options
+    assert [option.id for option in options] == ['none', 'low', 'medium', 'xhigh']

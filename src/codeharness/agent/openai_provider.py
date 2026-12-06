@@ -31,7 +31,7 @@ class OpenAIProvider:
         self.omit_temperature = False
 
     def supported_reasoning_controls(self) -> set[str]:
-        return {"toggle"} if self.provider_id == "alibaba-cn" else {"effort"}
+        return {"effort", "toggle"} if self.provider_id == "alibaba-cn" else {"effort"}
 
     def _apply_options(self, params: dict) -> None:
         if self.reasoning_effort in {"on", "off"}:

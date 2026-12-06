@@ -54,7 +54,7 @@ export interface CreateRunRequest {
 }
 
 export type AgentMode = 'read-only' | 'workspace-write';
-export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'on' | 'off';
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'none' | 'on' | 'off';
 export interface ModelOptions {
   default_model: string | null;
   models: { id: string; provider_id: string; display_name: string; reasoning?: { options: { id: ReasoningEffort; label: string }[]; default_option?: ReasoningEffort } }[];

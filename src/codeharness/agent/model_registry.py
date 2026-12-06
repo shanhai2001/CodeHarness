@@ -138,6 +138,11 @@ class ModelRegistry:
 
             # Note: type "budget_tokens" is intentionally ignored per design doc
 
+        effort_options = [option for option in all_options if option.id not in {"on", "off"}]
+        if effort_options:
+            # A toggle can provide an off state alongside effort levels, but "on" is redundant.
+            all_options = ([option for option in all_options if option.id == "off"]
+                           if not any(option.id == "none" for option in effort_options) else []) + effort_options
         if not all_options:
             return None
 

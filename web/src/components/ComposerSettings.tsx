@@ -52,9 +52,11 @@ function ReasoningSlider({ options, value, disabled, onChange }: { options: { id
   }, [open]);
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   const isToggle = options.every((option) => option.id === 'on' || option.id === 'off');
-  const sliderOptions = isToggle ? [...options].sort((a, b) => (a.id === 'off' ? -1 : b.id === 'off' ? 1 : 0)) : options;
+  const effortLabels: Partial<Record<ReasoningEffort, string>> = { none: '无', off: '无', low: '轻度', medium: '中度', high: '高度', xhigh: '更高', max: '最高' };
+  const sliderOptions = isToggle ? [...options].sort((a, b) => (a.id === 'off' ? -1 : b.id === 'off' ? 1 : 0)) : options.map((option) => ({ ...option, label: effortLabels[option.id] || option.label }));
   const title = isToggle ? '思考模式' : '思考强度';
-  const index = Math.max(0, sliderOptions.findIndex((option) => option.id === value) + 1);
+  const index = Math.max(0, sliderOptions.findIndex((option) => option.id === value));
+  const progress = value && sliderOptions.length > 1 ? (index / (sliderOptions.length - 1)) * 100 : 0;
   const currentLabel = sliderOptions.find((option) => option.id === value)?.label || '默认';
   return <div ref={ref} className="relative shrink-0" onKeyDown={(event) => {
     if (event.key === 'Escape' && open) { event.stopPropagation(); setOpen(false); ref.current?.querySelector('button')?.focus(); }
@@ -62,15 +64,20 @@ function ReasoningSlider({ options, value, disabled, onChange }: { options: { id
     <button type="button" aria-label={`${title}：${currentLabel}`} aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)} className={triggerClass}>
       <SlidersHorizontal size={14} aria-hidden="true" /><span>{currentLabel}</span><ChevronDown size={14} aria-hidden="true" />
     </button>
-    {open && <div className={`${panelClass} left-auto right-0 w-72 p-4`}>
-      <div className="flex items-start justify-between gap-3"><div><p className="text-sm font-semibold text-[#252525]">{title}</p><p className="mt-1 text-xs leading-5 text-[#888]">{isToggle ? '选择是否启用模型思考' : '按任务需要调整模型的思考程度'}</p></div><span className="rounded-full bg-[#f1f1ef] px-2.5 py-1 text-xs font-medium text-[#555]">{currentLabel}</span></div>
-      {isToggle ? <div className="mt-4 grid grid-cols-3 gap-1 rounded-xl bg-[#f4f4f2] p-1" role="group" aria-label="思考模式">
-        {[{ id: '', label: '默认' }, ...sliderOptions].map((option) => <button key={option.id} type="button" aria-pressed={value === option.id} onClick={() => onChange(option.id as ReasoningEffort | '')} className={`rounded-lg px-2 py-2 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] ${value === option.id ? 'bg-white text-[#222] shadow-sm' : 'text-[#777] hover:text-[#222]'}`}>{option.label}</button>)}
-      </div> : <>
-        <input type="range" aria-label={title} aria-valuetext={currentLabel} min={0} max={sliderOptions.length} step={1} value={index} onChange={(event) => onChange(Number(event.target.value) === 0 ? '' : sliderOptions[Number(event.target.value) - 1].id)} className="mt-5 h-5 w-full cursor-pointer accent-[#242424] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]" />
-        <div className="mt-1 flex justify-between gap-2 text-[11px] text-[#888]"><span>默认</span>{sliderOptions.map((option) => <span key={option.id}>{option.label}</span>)}</div>
+    {open && <div className={`${panelClass} left-auto right-0 w-64 p-3`}>
+      {isToggle ? <>
+        <p className="pb-1 text-center text-sm font-medium text-[#222]">思考模式</p>
+        <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl bg-[#f4f4f2] p-1" role="group" aria-label="思考模式">
+          {[{ id: '', label: '默认' }, ...sliderOptions].map((option) => <button key={option.id} type="button" aria-pressed={value === option.id} onClick={() => onChange(option.id as ReasoningEffort | '')} className={`rounded-lg px-2 py-2 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] ${value === option.id ? 'bg-white text-[#222] shadow-sm' : 'text-[#777] hover:text-[#222]'}`}>{option.label}</button>)}
+        </div>
+      </> : <>
+        <div className="relative flex items-center justify-center pb-3 text-sm font-medium text-[#1f1f1f]">
+          <span>{currentLabel}</span>
+          <button type="button" onClick={() => onChange('')} aria-label="使用供应商默认思考强度" className="absolute right-0 rounded-md px-1.5 py-1 text-xs text-[#777] hover:bg-[#f3f3f3] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]">重置</button>
+        </div>
+        <input type="range" aria-label={title} aria-valuetext={currentLabel} min={0} max={Math.max(0, sliderOptions.length - 1)} step={1} value={index} onPointerDown={() => { if (!value) onChange(sliderOptions[0].id); }} onKeyDown={(event) => { if (!value && (event.key === 'ArrowLeft' || event.key === 'ArrowDown' || event.key === 'Home')) { event.preventDefault(); onChange(sliderOptions[0].id); } }} onChange={(event) => onChange(sliderOptions[Number(event.target.value)].id)} style={{ background: `linear-gradient(to right, #1683f8 ${progress}%, #e5e5e5 ${progress}%)` }} className="thinking-range block w-full cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#777]" />
+        <div className="mt-2 flex justify-between gap-1 text-[11px] text-[#888]" aria-hidden="true">{sliderOptions.map((option) => <span key={option.id}>{option.label}</span>)}</div>
       </>}
-      <p className="mt-3 border-t border-[#f0f0ee] pt-3 text-xs leading-5 text-[#999]">选择默认时使用供应商的设置。</p>
     </div>}
   </div>;
 }

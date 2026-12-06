@@ -412,3 +412,27 @@ async def test_alibaba_toggle_options_and_snapshot(tmp_path):
                 assert provider.calls[-1] == ('model-a', 'on', False)
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_alibaba_declared_effort_options_are_exposed_and_validated(tmp_path):
+    from codeharness.agent.models_dev_client import ModelsDevClient
+    from codeharness.agent.openai_provider import OpenAIProvider
+
+    db = Database(tmp_path / 'app.db')
+    await db.initialize()
+    ModelsDevClient(tmp_path).save_cache({'alibaba-cn': {'models': {'example': {
+        'reasoning': True,
+        'reasoning_options': [{'type': 'effort', 'values': ['none', 'low', 'medium', 'high']}],
+    }}}})
+    config = ModelConfig(provider='alibaba-cn', model='example')
+    provider = OpenAIProvider(api_key='test', model='example', provider_id='alibaba-cn')
+    try:
+        with patch.object(server, 'database', db), patch.object(server, 'model_provider', provider), patch.object(server, 'app_config', SimpleNamespace(model=config, data_dir=tmp_path)):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url='http://test') as client:
+                info = (await client.get('/api/model-options')).json()['models'][0]
+                assert [item['id'] for item in info['reasoning']['options']] == ['none', 'low', 'medium', 'high']
+                invalid = await client.post('/api/workspaces/-/agent-runs', json={'run_id': str(uuid.uuid4()), 'user_message': 'test', 'reasoning_effort': 'max'})
+                assert invalid.status_code == 400
+    finally:
+        await db.close()
