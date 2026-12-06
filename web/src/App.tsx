@@ -166,7 +166,7 @@ function AppContent() {
                     className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[#f1f1f1]"
                   >
                     <Settings2 size={16} />
-                    模型与供应商设置
+                    设置
                   </button>
                 </div>
               )}

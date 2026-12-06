@@ -15,6 +15,7 @@ import {
   Server,
   Settings2,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
@@ -40,6 +41,7 @@ import type {
 } from '../types';
 
 type View = 'detail' | 'catalog' | 'form';
+type Section = 'general' | 'providers';
 type Notice = { kind: 'success' | 'error'; text: string } | null;
 
 type ProviderForm = {
@@ -132,6 +134,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ['provider-settings'], queryFn: getProviderSettings });
+  const [section, setSection] = useState<Section>('general');
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [view, setView] = useState<View>('detail');
   const [form, setForm] = useState<ProviderForm>(() => emptyForm());
@@ -173,6 +176,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   };
 
   const openCatalog = () => {
+    setSection('providers');
     setNotice(null);
     setCatalogSearch('');
     setView('catalog');
@@ -392,30 +396,42 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
             <div className="flex items-center gap-2.5"><Settings2 size={18} aria-hidden="true" /><h2 id="settings-title" className="text-[15px] font-semibold">设置</h2></div>
             <button type="button" onClick={onClose} aria-label="关闭设置" className="rounded-lg p-2 text-[#777] hover:bg-[#eaeae6] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#666]"><X size={17} /></button>
           </div>
-          <div className="px-3">
-            <p className="px-2 py-2 text-[11px] font-medium uppercase tracking-[0.08em] text-[#888]">模型供应商</p>
-            <div className="flex gap-2 overflow-x-auto pb-2 sm:block sm:max-h-[420px] sm:space-y-1 sm:overflow-y-auto sm:overscroll-contain">
-              {providers.map((provider) => (
-                <button
-                  key={provider.id}
-                  type="button"
-                  onClick={() => selectProvider(provider.id)}
-                  className={`flex min-w-[180px] items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${selectedProviderId === provider.id && view !== 'catalog' && view !== 'form' ? 'bg-white shadow-sm' : 'hover:bg-[#ededE9]'}`}
-                >
-                  <ProviderMark name={provider.name} size="sm" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{provider.name}</span>
-                    <span className="block text-[11px] text-[#8a8a86]">{provider.models.filter((model) => model.enabled).length} 个可用模型</span>
-                  </span>
-                  {provider.credential_configured && <KeyRound size={13} className="shrink-0 text-[#65836e]" aria-label="已配置凭据" />}
-                </button>
-              ))}
-              {!settings.isLoading && !providers.length && <p className="rounded-xl bg-white/70 px-3 py-3 text-xs leading-5 text-[#777]">尚未添加供应商。添加后可在这里切换和管理。</p>}
+          <nav aria-label="设置分类" className="flex gap-1.5 overflow-x-auto px-3 pb-3 sm:block sm:space-y-1 sm:overflow-visible">
+            <button type="button" onClick={() => { setSection('general'); setNotice(null); }} aria-current={section === 'general' ? 'page' : undefined} className={`flex min-w-[132px] items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${section === 'general' ? 'bg-[#202020] text-white shadow-sm' : 'text-[#555] hover:bg-[#ededE9]'}`}>
+              <SlidersHorizontal size={16} aria-hidden="true" />
+              <span>通用</span>
+            </button>
+            <button type="button" onClick={() => { setSection('providers'); setNotice(null); }} aria-current={section === 'providers' ? 'page' : undefined} className={`flex min-w-[132px] items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${section === 'providers' ? 'bg-[#202020] text-white shadow-sm' : 'text-[#555] hover:bg-[#ededE9]'}`}>
+              <Server size={16} aria-hidden="true" />
+              <span>模型供应商</span>
+            </button>
+          </nav>
+          {section === 'providers' && (
+            <div className="flex min-h-0 flex-1 flex-col border-t border-[#e5e5e1] px-3 pt-3">
+              <p className="px-2 pb-2 text-xs font-medium text-[#777]">供应商</p>
+              <div className="flex gap-2 overflow-x-auto pb-2 sm:block sm:min-h-0 sm:flex-1 sm:space-y-1 sm:overflow-y-auto sm:overscroll-contain">
+                {providers.map((provider) => (
+                  <button
+                    key={provider.id}
+                    type="button"
+                    onClick={() => selectProvider(provider.id)}
+                    className={`flex min-w-[180px] items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${selectedProviderId === provider.id && view !== 'catalog' && view !== 'form' ? 'bg-white shadow-sm' : 'hover:bg-[#ededE9]'}`}
+                  >
+                    <ProviderMark name={provider.name} size="sm" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">{provider.name}</span>
+                      <span className="block text-[11px] text-[#8a8a86]">{provider.models.filter((model) => model.enabled).length} 个可用模型</span>
+                    </span>
+                    {provider.credential_configured && <KeyRound size={13} className="shrink-0 text-[#65836e]" aria-label="已配置凭据" />}
+                  </button>
+                ))}
+                {!settings.isLoading && !providers.length && <p className="rounded-xl bg-white/70 px-3 py-3 text-xs leading-5 text-[#777]">尚未添加供应商。</p>}
+              </div>
+              <div className="py-3">
+                <button type="button" onClick={openCatalog} className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#dededb] bg-white px-3 py-2.5 text-sm font-medium hover:bg-[#f1f1ee] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]"><Plus size={16} />添加供应商</button>
+              </div>
             </div>
-          </div>
-          <div className="mt-auto p-3">
-            <button type="button" onClick={openCatalog} className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#dededb] bg-white px-3 py-2.5 text-sm font-medium hover:bg-[#f1f1ee] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]"><Plus size={16} />添加供应商</button>
-          </div>
+          )}
         </aside>
 
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
@@ -428,7 +444,20 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
               </div>
             )}
 
-            {settings.isError ? (
+            {section === 'general' ? (
+              <section aria-labelledby="general-settings-title" className="flex flex-1 flex-col">
+                <div>
+                  <h3 id="general-settings-title" className="text-xl font-semibold tracking-tight">通用</h3>
+                  <p className="mt-1 text-sm leading-6 text-[#777]">管理 CodeHarness 的应用级设置。</p>
+                </div>
+                <div className="mt-6 rounded-2xl border border-[#e6e6e2] bg-[#fbfbfa] px-6 py-10 text-center sm:px-10 sm:py-14">
+                  <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#f0f0ed] text-[#666]"><SlidersHorizontal size={22} aria-hidden="true" /></span>
+                  <h4 className="mt-4 text-base font-semibold">通用设置尚未提供</h4>
+                  <p className="mx-auto mt-1.5 max-w-sm text-sm leading-6 text-[#777]">这里会放置界面、会话或其他应用级配置。模型供应商已作为独立分类管理。</p>
+                  <button type="button" onClick={() => setSection('providers')} className={`${secondaryButtonClass} mt-5`}><Server size={15} />前往模型供应商</button>
+                </div>
+              </section>
+            ) : settings.isError ? (
               <div className="flex flex-1 flex-col items-center justify-center text-center">
                 <AlertCircle size={28} className="text-[#9c4b42]" aria-hidden="true" />
                 <h3 className="mt-3 text-base font-semibold">无法加载供应商设置</h3>
