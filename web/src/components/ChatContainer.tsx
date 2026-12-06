@@ -242,7 +242,7 @@ export default function ChatContainer() {
         <div className="border-b p-2 bg-gray-50">
           <div className="max-w-[768px] mx-auto flex items-center justify-between gap-2">
             {agent.unknown
-              ? <span role="status" className="text-sm text-amber-800">运行状态未知</span>
+              ? <span role="status" className="text-sm text-amber-800">请求状态未知，请检查运行状态，避免重复发送。</span>
               : <span role="status" className="text-sm">等待回答</span>}
             <div className="flex items-center gap-2">
               {agent.unknown && <button type="button" onClick={agent.check} className="text-sm underline">检查状态</button>}

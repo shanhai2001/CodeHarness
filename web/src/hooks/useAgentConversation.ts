@@ -207,7 +207,6 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
       } else {
         // The known run ID allows a status check without submitting again.
         setUnknown(true);
-        setError('请求状态未知，请检查运行状态，避免重复发送。');
         try {
           const run = await getAgentRun(workspaceId, runId);
           if (!current(workspaceId, sessionId)) return;
