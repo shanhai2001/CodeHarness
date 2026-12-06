@@ -7,7 +7,7 @@ type Option = { id: string; label: string; description?: string };
 const triggerClass = 'inline-flex h-9 max-w-[150px] items-center gap-1 rounded-full px-3 text-[13px] font-medium text-[#666] transition-colors hover:bg-[#f0f0ef] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777] disabled:cursor-not-allowed disabled:opacity-50 sm:max-w-[220px]';
 const panelClass = 'absolute bottom-full left-0 z-20 mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-2xl border border-[#ececea] bg-white p-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.14)]';
 
-function ChoiceMenu({ label, value, options, disabled, onChange, icon }: { label: string; value: string; options: Option[]; disabled?: boolean; onChange: (value: string) => void; icon?: boolean }) {
+function ChoiceMenu({ label, value, options, disabled, onChange }: { label: string; value: string; options: Option[]; disabled?: boolean; onChange: (value: string) => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -29,7 +29,7 @@ function ChoiceMenu({ label, value, options, disabled, onChange, icon }: { label
     }
   }}>
     <button type="button" aria-label={label} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)} className={triggerClass}>
-      {icon && <SlidersHorizontal size={14} aria-hidden="true" />}<span className="truncate">{selected?.label || value || label}</span><ChevronDown size={14} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      <span className="truncate">{selected?.label || value || label}</span><ChevronDown size={14} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
     </button>
     {open && <div role="menu" aria-label={label} className={panelClass}>
       <p className="px-3 pb-1 pt-2 text-[11px] font-medium text-[#999]">{label}</p>
@@ -51,18 +51,21 @@ function ReasoningSlider({ options, value, disabled, onChange }: { options: { id
     return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
-  const index = Math.max(0, options.findIndex((option) => option.id === value) + 1);
-  const currentLabel = options.find((option) => option.id === value)?.label || '默认';
+  const isToggle = options.every((option) => option.id === 'on' || option.id === 'off');
+  const sliderOptions = isToggle ? [...options].sort((a, b) => (a.id === 'off' ? -1 : b.id === 'off' ? 1 : 0)) : options;
+  const title = isToggle ? '思考模式' : '思考强度';
+  const index = Math.max(0, sliderOptions.findIndex((option) => option.id === value) + 1);
+  const currentLabel = sliderOptions.find((option) => option.id === value)?.label || '默认';
   return <div ref={ref} className="relative shrink-0" onKeyDown={(event) => {
     if (event.key === 'Escape' && open) { event.stopPropagation(); setOpen(false); ref.current?.querySelector('button')?.focus(); }
   }}>
-    <button type="button" aria-label={`思考强度：${currentLabel}`} aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)} className={triggerClass}>
+    <button type="button" aria-label={`${title}：${currentLabel}`} aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)} className={triggerClass}>
       <SlidersHorizontal size={14} aria-hidden="true" /><span>{currentLabel}</span><ChevronDown size={14} aria-hidden="true" />
     </button>
     {open && <div className={`${panelClass} left-auto right-0 w-72 p-4`}>
-      <div className="flex items-start justify-between gap-3"><div><p className="text-sm font-semibold text-[#252525]">思考强度</p><p className="mt-1 text-xs leading-5 text-[#888]">按任务需要调整模型的思考程度</p></div><span className="rounded-full bg-[#f1f1ef] px-2.5 py-1 text-xs font-medium text-[#555]">{currentLabel}</span></div>
-      <input type="range" aria-label="思考强度" aria-valuetext={currentLabel} min={0} max={options.length} step={1} value={index} onChange={(event) => onChange(Number(event.target.value) === 0 ? '' : options[Number(event.target.value) - 1].id)} className="mt-5 h-5 w-full cursor-pointer accent-[#242424] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]" />
-      <div className="mt-1 flex justify-between gap-2 text-[11px] text-[#888]"><span>默认</span><span>{options[options.length - 1]?.label}</span></div>
+      <div className="flex items-start justify-between gap-3"><div><p className="text-sm font-semibold text-[#252525]">{title}</p><p className="mt-1 text-xs leading-5 text-[#888]">{isToggle ? '选择是否启用模型思考' : '按任务需要调整模型的思考程度'}</p></div><span className="rounded-full bg-[#f1f1ef] px-2.5 py-1 text-xs font-medium text-[#555]">{currentLabel}</span></div>
+      <input type="range" aria-label={title} aria-valuetext={currentLabel} min={0} max={sliderOptions.length} step={1} value={index} onChange={(event) => onChange(Number(event.target.value) === 0 ? '' : sliderOptions[Number(event.target.value) - 1].id)} className="mt-5 h-5 w-full cursor-pointer accent-[#242424] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]" />
+      <div className="mt-1 flex justify-between gap-2 text-[11px] text-[#888]"><span>默认</span>{isToggle && sliderOptions.length === 2 && <span>{sliderOptions[0].label}</span>}<span>{sliderOptions[sliderOptions.length - 1]?.label}</span></div>
       <p className="mt-3 border-t border-[#f0f0ee] pt-3 text-xs leading-5 text-[#999]">选择默认时使用供应商的设置。</p>
     </div>}
   </div>;
@@ -81,6 +84,6 @@ export default function ComposerSettings({ mode, onModeChange, model, onModelCha
   return <>
     <ChoiceMenu label="工作模式" value={mode} options={modeOptions} disabled={disabled || !hasWorkspace} onChange={(value) => onModeChange(value as AgentMode)} />
     <ChoiceMenu label={modelError ? '无法加载模型配置' : '模型'} value={model} options={models.map((item) => ({ id: item.id, label: item.display_name }))} disabled={disabled || !models.length} onChange={onModelChange} />
-    {info?.reasoning?.options.length ? info.reasoning.options.every((option) => option.id === 'on' || option.id === 'off') ? <ChoiceMenu label="思考模式" value={effort} options={[{ id: '', label: '默认' }, ...info.reasoning.options]} disabled={disabled} onChange={(value) => onEffortChange(value as ReasoningEffort | '')} icon /> : <ReasoningSlider options={info.reasoning.options} value={effort} disabled={disabled} onChange={onEffortChange} /> : null}
+    {info?.reasoning?.options.length ? <ReasoningSlider options={info.reasoning.options} value={effort} disabled={disabled} onChange={onEffortChange} /> : null}
   </>;
 }
