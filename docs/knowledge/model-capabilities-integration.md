@@ -4,3 +4,11 @@
 - 根因：完整聊天 UI、可恢复运行及持久化代码位于 `fix/composer-settings` 的历史中，未进入模型能力分支。配置子项继承 BaseSettings 时还会意外读取系统 PATH 作为数据库路径。
 - 方案：整合前置分支，统一模型选项与运行校验；数据库配置改为嵌套模型，由主配置负责环境变量。Models.dev 对新配置供应商后台拉取一次，失败保留旧缓存，不按时间刷新。
 - 验证：API 集成测试覆盖能力覆盖、选择与恢复；后端全量测试、前端构建及 lint 验证通过。真实外部服务与浏览器仍需单独验收。
+
+## 百炼兼容接口的供应商匹配
+
+- 现象：百炼模型没有显示思考控件。
+- 根因：OpenAI 兼容协议被当作 Models.dev 的 `openai` 供应商 ID；百炼目录 ID 为 `alibaba-cn`，该模型声明开关和预算而非 effort。
+- 方案：未显式配置供应商时根据百炼域名匹配 `alibaba-cn`；适配器将 on/off 转为 OpenAI SDK 的 `extra_body.enable_thinking`，默认值省略参数。
+- 验证：覆盖供应商映射、请求参数、运行快照与恢复；真实前端返回并显示开关。真实模型调用未验证。
+- 参考：[百炼深度思考文档](https://help.aliyun.com/zh/model-studio/deep-thinking)。

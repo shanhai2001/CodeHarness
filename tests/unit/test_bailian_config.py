@@ -296,3 +296,11 @@ def test_all_fields_explicit_equal_to_defaults(monkeypatch):
     assert config.model.api_key == ""
     assert config.model.base_url == "https://api.openai.com/v1"
     assert config.model.model == "gpt-4o"
+
+
+def test_alibaba_endpoint_uses_catalog_provider_without_overriding_explicit_choice():
+    from codeharness.infrastructure.config import ModelConfig
+    url = 'https://llm-example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+    assert ModelConfig(base_url=url).provider == 'alibaba-cn'
+    assert ModelConfig(base_url=url, provider='custom').provider == 'custom'
+    assert ModelConfig(base_url='https://example.com/maas.aliyuncs.com').provider == 'openai'

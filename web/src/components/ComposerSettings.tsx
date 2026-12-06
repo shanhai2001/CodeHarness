@@ -7,7 +7,7 @@ type Option = { id: string; label: string; description?: string };
 const triggerClass = 'inline-flex h-9 max-w-[150px] items-center gap-1 rounded-full px-3 text-[13px] font-medium text-[#666] transition-colors hover:bg-[#f0f0ef] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777] disabled:cursor-not-allowed disabled:opacity-50 sm:max-w-[220px]';
 const panelClass = 'absolute bottom-full left-0 z-20 mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-2xl border border-[#ececea] bg-white p-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.14)]';
 
-function ChoiceMenu({ label, value, options, disabled, onChange }: { label: string; value: string; options: Option[]; disabled?: boolean; onChange: (value: string) => void }) {
+function ChoiceMenu({ label, value, options, disabled, onChange, icon }: { label: string; value: string; options: Option[]; disabled?: boolean; onChange: (value: string) => void; icon?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -29,7 +29,7 @@ function ChoiceMenu({ label, value, options, disabled, onChange }: { label: stri
     }
   }}>
     <button type="button" aria-label={label} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)} className={triggerClass}>
-      <span className="truncate">{selected?.label || value || label}</span><ChevronDown size={14} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      {icon && <SlidersHorizontal size={14} aria-hidden="true" />}<span className="truncate">{selected?.label || value || label}</span><ChevronDown size={14} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
     </button>
     {open && <div role="menu" aria-label={label} className={panelClass}>
       <p className="px-3 pb-1 pt-2 text-[11px] font-medium text-[#999]">{label}</p>
@@ -81,6 +81,6 @@ export default function ComposerSettings({ mode, onModeChange, model, onModelCha
   return <>
     <ChoiceMenu label="工作模式" value={mode} options={modeOptions} disabled={disabled || !hasWorkspace} onChange={(value) => onModeChange(value as AgentMode)} />
     <ChoiceMenu label={modelError ? '无法加载模型配置' : '模型'} value={model} options={models.map((item) => ({ id: item.id, label: item.display_name }))} disabled={disabled || !models.length} onChange={onModelChange} />
-    {info?.reasoning?.options.length ? <ReasoningSlider options={info.reasoning.options} value={effort} disabled={disabled} onChange={onEffortChange} /> : null}
+    {info?.reasoning?.options.length ? info.reasoning.options.every((option) => option.id === 'on' || option.id === 'off') ? <ChoiceMenu label="思考模式" value={effort} options={[{ id: '', label: '默认' }, ...info.reasoning.options]} disabled={disabled} onChange={(value) => onEffortChange(value as ReasoningEffort | '')} icon /> : <ReasoningSlider options={info.reasoning.options} value={effort} disabled={disabled} onChange={onEffortChange} /> : null}
   </>;
 }

@@ -32,3 +32,15 @@ def test_run_options_do_not_mutate_shared_provider():
     assert params == {"reasoning_effort": "high"}
     assert provider.model == "original"
     assert provider.reasoning_effort is None
+
+
+def test_alibaba_reasoning_toggle_uses_vendor_extension():
+    provider = OpenAIProvider(api_key="test", provider_id="alibaba-cn")
+    assert provider.supported_reasoning_controls() == {"toggle"}
+    for value, enabled in (("on", True), ("off", False)):
+        params = {"temperature": 0.7}
+        provider.with_options("model", value)._apply_options(params)
+        assert params == {"temperature": 0.7, "extra_body": {"enable_thinking": enabled}}
+    params = {"temperature": 0.7}
+    provider.with_options("model", None)._apply_options(params)
+    assert params == {"temperature": 0.7}

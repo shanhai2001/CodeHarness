@@ -133,8 +133,8 @@ class ModelRegistry:
                 # Parse on/off toggle
                 # Only expose if adapter explicitly supports toggle
                 if "toggle" in self.supported_controls:
-                    all_options.append(ReasoningOption(id="on", label="On"))
-                    all_options.append(ReasoningOption(id="off", label="Off"))
+                    all_options.append(ReasoningOption(id="on", label="开启"))
+                    all_options.append(ReasoningOption(id="off", label="关闭"))
 
             # Note: type "budget_tokens" is intentionally ignored per design doc
 

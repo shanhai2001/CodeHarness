@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -121,6 +122,10 @@ class ModelConfig(BaseSettings):
             if bailian_model:
                 self.model = bailian_model
 
+        if 'provider' not in self.model_fields_set:
+            host = (urlparse(self.base_url).hostname or '').lower()
+            if host == 'dashscope.aliyuncs.com' or host.endswith('.dashscope.aliyuncs.com') or host.endswith('.maas.aliyuncs.com'):
+                self.provider = 'alibaba-cn'
         return self
 
 

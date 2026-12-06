@@ -240,3 +240,21 @@ async def test_stream_response_closes_upstream_on_cancellation():
     assert await anext(events) == "partial"
     await events.aclose()
     stream.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_alibaba_toggle_is_sent_on_streamed_request():
+    from types import SimpleNamespace as N
+    from unittest.mock import AsyncMock
+    from codeharness.agent.openai_provider import OpenAIProvider
+
+    async def stream():
+        yield N(choices=[N(finish_reason='stop', delta=N(content='done', tool_calls=[]))])
+
+    provider = OpenAIProvider(api_key='test', provider_id='alibaba-cn')
+    provider.client.chat.completions.create = AsyncMock(return_value=stream())
+    result = [item async for item in provider.with_options('model', 'on').stream_response([ModelMessage(role='user', content='hi')])]
+    assert result[0] == 'done'
+    params = provider.client.chat.completions.create.await_args.kwargs
+    assert params['extra_body'] == {'enable_thinking': True}
+    assert 'reasoning_effort' not in params

@@ -13,7 +13,7 @@ class OpenAIProvider:
     """OpenAI-compatible model provider."""
 
     def __init__(
-        self, api_key: str, base_url: str = "https://api.openai.com/v1", model: str = "gpt-4o"
+        self, api_key: str, base_url: str = "https://api.openai.com/v1", model: str = "gpt-4o", provider_id: str = "openai"
     ) -> None:
         """
         Initialize OpenAI provider.
@@ -26,16 +26,22 @@ class OpenAIProvider:
         # Network failures can leave request state unknown; do not replay automatically.
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0)
         self.model = model
+        self.provider_id = provider_id
         self.reasoning_effort: str | None = None
         self.omit_temperature = False
 
     def supported_reasoning_controls(self) -> set[str]:
-        return {"effort"}
+        return {"toggle"} if self.provider_id == "alibaba-cn" else {"effort"}
 
     def _apply_options(self, params: dict) -> None:
-        if self.reasoning_effort is not None:
+        if self.reasoning_effort in {"on", "off"}:
+            if "toggle" not in self.supported_reasoning_controls():
+                raise ValueError("Provider does not support reasoning toggle")
+            params["extra_body"] = {"enable_thinking": self.reasoning_effort == "on"}
+        elif self.reasoning_effort is not None:
             params["reasoning_effort"] = self.reasoning_effort
-        if self.reasoning_effort is not None or self.omit_temperature:
+            params.pop("temperature", None)
+        if self.omit_temperature:
             params.pop("temperature", None)
 
     def with_options(self, model: str, reasoning_effort: str | None, omit_temperature: bool = False) -> "OpenAIProvider":
@@ -67,10 +73,7 @@ class OpenAIProvider:
         if max_tokens:
             params["max_tokens"] = max_tokens
 
-        if self.reasoning_effort is not None:
-            params["reasoning_effort"] = self.reasoning_effort
-        if self.reasoning_effort is not None or self.omit_temperature:
-            params.pop("temperature", None)
+        self._apply_options(params)
 
         if tools:
             params["tools"] = tools
@@ -133,10 +136,7 @@ class OpenAIProvider:
         if max_tokens:
             params["max_tokens"] = max_tokens
 
-        if self.reasoning_effort is not None:
-            params["reasoning_effort"] = self.reasoning_effort
-        if self.reasoning_effort is not None or self.omit_temperature:
-            params.pop("temperature", None)
+        self._apply_options(params)
 
         if tools:
             params["tools"] = tools
@@ -163,10 +163,7 @@ class OpenAIProvider:
                   "temperature": temperature, "stream": True}
         if max_tokens is not None:
             params["max_tokens"] = max_tokens
-        if self.reasoning_effort is not None:
-            params["reasoning_effort"] = self.reasoning_effort
-        if self.reasoning_effort is not None or self.omit_temperature:
-            params.pop("temperature", None)
+        self._apply_options(params)
         if tools:
             params["tools"] = tools
             params["tool_choice"] = "auto"

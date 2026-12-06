@@ -367,3 +367,48 @@ async def test_catalog_options_and_override_match_run_validation(tmp_path):
                 assert response.status_code == 400
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_alibaba_toggle_options_and_snapshot(tmp_path):
+    from codeharness.agent.models_dev_client import ModelsDevClient
+
+    class ToggleProvider(SelectableProvider):
+        def supported_reasoning_controls(self):
+            return {'toggle'}
+
+    db = Database(tmp_path / 'app.db')
+    await db.initialize()
+    ModelsDevClient(tmp_path).save_cache({'alibaba-cn': {'models': {'model-a': {
+        'reasoning': True, 'reasoning_options': [{'type': 'toggle'}, {'type': 'budget_tokens'}],
+    }}}})
+    config = ModelConfig(provider='alibaba-cn', model='model-a')
+    provider = ToggleProvider([])
+    try:
+        with patch.object(server, 'database', db), patch.object(server, 'model_provider', provider), patch.object(server, 'app_config', SimpleNamespace(model=config, data_dir=tmp_path)):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url='http://test') as client:
+                info = (await client.get('/api/model-options')).json()['models'][0]
+                assert info['provider_id'] == 'alibaba-cn'
+                assert [item['id'] for item in info['reasoning']['options']] == ['on', 'off']
+                payload = {'run_id': str(uuid.uuid4()), 'user_message': 'test', 'reasoning_effort': 'on'}
+                response = await client.post('/api/workspaces/-/agent-runs', json=payload)
+                assert response.status_code == 200, response.text
+                base = f"/api/workspaces/-/agent-runs/{payload['run_id']}"
+                for _ in range(200):
+                    state = (await client.get(base)).json()
+                    if state['status'] == 'WAITING_USER':
+                        break
+                    await asyncio.sleep(.01)
+                assert state['status'] == 'WAITING_USER'
+                assert state['reasoning_effort'] == 'on'
+                assert provider.calls[0] == ('model-a', 'on', False)
+                assert (await client.post(base + '/answer', json={'answer': 'yes'})).status_code == 200
+                for _ in range(200):
+                    state = (await client.get(base)).json()
+                    if state['status'] == 'COMPLETED':
+                        break
+                    await asyncio.sleep(.01)
+                assert state['status'] == 'COMPLETED'
+                assert provider.calls[-1] == ('model-a', 'on', False)
+    finally:
+        await db.close()

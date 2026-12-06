@@ -133,6 +133,7 @@ async def lifespan(app: FastAPI):
                 api_key=app_config.model.api_key,
                 base_url=app_config.model.base_url,
                 model=app_config.model.model,
+                provider_id=app_config.model.provider,
             )
             capability_task = asyncio.create_task(
                 ModelsDevClient(app_config.data_dir).ensure_provider(app_config.model.provider)
