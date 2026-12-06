@@ -16,6 +16,9 @@ function AppContent() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'success' | 'error' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsTriggerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -62,6 +65,24 @@ function AppContent() {
     setMenuOpen(false);
   };
 
+  const openSettings = (trigger: HTMLElement) => {
+    settingsTriggerRef.current = trigger;
+    setSettingsOpen(true);
+  };
+
+  const closeSettings = () => {
+    const returnFocus = settingsTriggerRef.current?.isConnected
+      ? settingsTriggerRef.current
+      : settingsMenuButtonRef.current?.offsetParent
+        ? settingsMenuButtonRef.current
+        : settingsButtonRef.current;
+    setSettingsOpen(false);
+    requestAnimationFrame(() => {
+      returnFocus?.focus();
+      settingsTriggerRef.current = null;
+    });
+  };
+
   return (
     <div className="relative flex h-screen bg-[#fcfcfc] text-[#171717]">
       <div className="hidden sm:flex w-[52px] shrink-0 flex-col items-center justify-between border-r border-[#ececec] py-3 bg-[#f9f9f9]">
@@ -69,14 +90,14 @@ function AppContent() {
           <button onClick={() => { setCurrentWorkspace(null); setCurrentSession(null); clearMessages(); if (!isSidebarOpen) toggleSidebar(); }} aria-label="新聊天" title="新聊天" className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#eaeaea] text-[#171717] transition-colors"><Home size={19} fill="currentColor" /></button>
         </div>
         <div className="flex flex-col items-center gap-2">
-          <button onClick={() => setSettingsOpen(true)} aria-label="设置" title="设置" aria-haspopup="dialog" aria-expanded={settingsOpen} className="flex h-9 w-9 items-center justify-center rounded-xl text-[#666] transition-colors hover:bg-[#ececec] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]">
+          <button ref={settingsButtonRef} onClick={(event) => openSettings(event.currentTarget)} aria-label="设置" title="设置" aria-haspopup="dialog" aria-expanded={settingsOpen} className="flex h-9 w-9 items-center justify-center rounded-xl text-[#666] transition-colors hover:bg-[#ececec] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]">
             <Settings2 size={18} />
           </button>
           <div className="h-8 w-8 rounded-full bg-[#e5e5e5] flex items-center justify-center text-xs font-medium" aria-label="CodeHarness">CH</div>
         </div>
       </div>
       {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsDialog onClose={closeSettings} />}
       {/* Left Sidebar */}
       {isSidebarOpen && <button aria-label="Close sidebar" onClick={toggleSidebar} className="fixed inset-0 bg-black/30 z-20 sm:hidden" />}
       <div
@@ -129,6 +150,7 @@ function AppContent() {
               }
             }}>
               <button
+                ref={settingsMenuButtonRef}
                 onClick={() => setMenuOpen(!menuOpen)}
                 aria-label="更多选项"
                 aria-expanded={menuOpen}
@@ -162,7 +184,10 @@ function AppContent() {
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => { setMenuOpen(false); setSettingsOpen(true); }}
+                    onClick={(event) => {
+                      openSettings(event.currentTarget);
+                      setMenuOpen(false);
+                    }}
                     className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[#f1f1f1]"
                   >
                     <Settings2 size={16} />

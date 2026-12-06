@@ -134,6 +134,106 @@ async def test_provider_settings_crud_discovery_and_secret_redaction(tmp_path, m
 
 
 @pytest.mark.asyncio
+async def test_same_model_id_is_isolated_by_provider_configuration(tmp_path, monkeypatch):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    app = FastAPI()
+    app.include_router(make_settings_router(lambda: db, lambda: tmp_path))
+
+    async def enrich(self, provider, model_ids, *, force_refresh=False):
+        return {
+            model_id: {
+                "reasoning_supported": False,
+                "reasoning_options": None,
+                "reasoning_default": None,
+                "metadata": {"source": "models.dev", "found": True},
+            }
+            for model_id in model_ids
+        }
+
+    monkeypatch.setattr(
+        "codeharness.api.settings.ProviderDiscoveryService.enrich_models",
+        enrich,
+    )
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            provider_a = (
+                await client.post(
+                    "/api/settings/providers",
+                    json={
+                        "name": "供应商 A",
+                        "base_url": "http://127.0.0.1:9001/v1",
+                        "api_key": "secret-a",
+                    },
+                )
+            ).json()
+            provider_b = (
+                await client.post(
+                    "/api/settings/providers",
+                    json={
+                        "name": "供应商 B",
+                        "base_url": "http://127.0.0.1:9002/v1",
+                        "api_key": "secret-b",
+                    },
+                )
+            ).json()
+
+            model_a = (
+                await client.post(
+                    f"/api/settings/providers/{provider_a['id']}/models",
+                    json={"model_id": "shared-model"},
+                )
+            ).json()["configuration_id"]
+            model_b = (
+                await client.post(
+                    f"/api/settings/providers/{provider_b['id']}/models",
+                    json={"model_id": "shared-model"},
+                )
+            ).json()["configuration_id"]
+            assert model_a != model_b
+
+            disabled_b = await client.patch(
+                f"/api/settings/models/{model_b}",
+                json={"enabled": False},
+            )
+            assert disabled_b.status_code == 200, disabled_b.text
+
+            listed = (await client.get("/api/settings/providers")).json()["providers"]
+            listed_a = next(item for item in listed if item["id"] == provider_a["id"])
+            listed_b = next(item for item in listed if item["id"] == provider_b["id"])
+            assert listed_a["models"][0]["model_id"] == "shared-model"
+            assert listed_a["models"][0]["enabled"] is True
+            assert listed_b["models"][0]["model_id"] == "shared-model"
+            assert listed_b["models"][0]["enabled"] is False
+
+            default_b = await client.patch(
+                f"/api/settings/models/{model_b}",
+                json={"is_default": True},
+            )
+            assert default_b.status_code == 200, default_b.text
+
+            listed = (await client.get("/api/settings/providers")).json()["providers"]
+            listed_a = next(item for item in listed if item["id"] == provider_a["id"])
+            listed_b = next(item for item in listed if item["id"] == provider_b["id"])
+            assert listed_a["models"][0]["is_default"] is False
+            assert listed_b["models"][0]["is_default"] is True
+            assert listed_b["models"][0]["enabled"] is True
+
+            deleted_b = await client.delete(f"/api/settings/models/{model_b}")
+            assert deleted_b.status_code == 204
+            listed = (await client.get("/api/settings/providers")).json()["providers"]
+            listed_a = next(item for item in listed if item["id"] == provider_a["id"])
+            listed_b = next(item for item in listed if item["id"] == provider_b["id"])
+            assert [model["id"] for model in listed_a["models"]] == [model_a]
+            assert listed_b["models"] == []
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_managed_model_run_is_bound_to_provider_configuration(tmp_path, monkeypatch):
     db = Database(tmp_path / "app.db")
     await db.initialize()

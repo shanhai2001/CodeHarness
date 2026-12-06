@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Eye,
   EyeOff,
   KeyRound,
@@ -40,7 +41,6 @@ import type {
   ProviderPreset,
 } from '../types';
 
-type View = 'detail' | 'catalog' | 'form';
 type Section = 'general' | 'providers';
 type Notice = { kind: 'success' | 'error'; text: string } | null;
 
@@ -94,6 +94,11 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请稍后重试';
 }
 
+function credentialLabel(provider: ProviderConfiguration) {
+  if (provider.auth_type === 'none') return '无需认证';
+  return provider.credential_configured ? '凭据已保存' : '缺少凭据';
+}
+
 function ProviderMark({ name, size = 'md' }: { name: string; size?: 'sm' | 'md' }) {
   const sizeClass = size === 'sm' ? 'h-8 w-8 text-xs' : 'h-10 w-10 text-sm';
   const initial = name.trim().slice(0, 1).toUpperCase() || 'M';
@@ -132,13 +137,16 @@ function ModelMetadataBadges({ model }: { model: ConfiguredModel }) {
 
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const formDialogRef = useRef<HTMLDialogElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const providerListScrollTop = useRef(0);
+  const formReturnFocus = useRef<HTMLElement | null>(null);
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ['provider-settings'], queryFn: getProviderSettings });
   const [section, setSection] = useState<Section>('general');
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
-  const [view, setView] = useState<View>('detail');
+  const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<ProviderForm>(() => emptyForm());
-  const [catalogSearch, setCatalogSearch] = useState('');
   const [modelSearch, setModelSearch] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [showKey, setShowKey] = useState(false);
@@ -151,10 +159,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const providers = useMemo(() => settings.data?.providers || [], [settings.data?.providers]);
   const selectedProvider = providers.find((provider) => provider.id === selectedProviderId) || null;
   const presets = settings.data?.presets || [];
-  const catalog = presets.filter((preset) => {
-    const query = catalogSearch.trim().toLocaleLowerCase();
-    return !query || `${preset.name} ${preset.description} ${preset.base_url}`.toLocaleLowerCase().includes(query);
-  });
+  const selectedPreset = presets.find((preset) => preset.id === form.presetId) || null;
   const visibleModels = useMemo(() => {
     if (!selectedProvider) return [];
     const query = modelSearch.trim().toLocaleLowerCase();
@@ -166,41 +171,74 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   }, []);
 
   useEffect(() => {
-    if (selectedProviderId && providers.some((provider) => provider.id === selectedProviderId)) return;
-    if (providers.length) setSelectedProviderId(providers[0].id);
+    if (selectedProviderId && !providers.some((provider) => provider.id === selectedProviderId)) {
+      setSelectedProviderId(null);
+    }
   }, [providers, selectedProviderId]);
+
+  useEffect(() => {
+    const dialog = formDialogRef.current;
+    if (!dialog) return;
+    if (formOpen && !dialog.open) dialog.showModal();
+    if (!formOpen && dialog.open) dialog.close();
+  }, [formOpen]);
 
   const refreshQueries = async () => {
     await queryClient.invalidateQueries({ queryKey: ['provider-settings'] });
     await queryClient.invalidateQueries({ queryKey: ['model-options'] });
   };
 
-  const openCatalog = () => {
-    setSection('providers');
+  const showProviderList = () => {
+    setSelectedProviderId(null);
     setNotice(null);
-    setCatalogSearch('');
-    setView('catalog');
+    setAddingModel(false);
+    setModelSearch('');
+    requestAnimationFrame(() => {
+      if (mainRef.current) mainRef.current.scrollTop = providerListScrollTop.current;
+    });
   };
 
-  const openCreateForm = (preset?: ProviderPreset) => {
+  const openProviders = () => {
+    if (section !== 'providers') providerListScrollTop.current = 0;
+    setSection('providers');
+    showProviderList();
+  };
+
+  const openCreateForm = (trigger?: HTMLElement, preset?: ProviderPreset) => {
+    formReturnFocus.current = trigger || null;
     setForm(emptyForm(preset));
     setShowKey(false);
     setAdvancedOpen(!preset);
     setNotice(null);
-    setView('form');
+    setFormOpen(true);
   };
 
-  const openEditForm = (provider: ProviderConfiguration) => {
+  const restoreFormFocus = () => {
+    requestAnimationFrame(() => {
+      if (formReturnFocus.current?.isConnected) formReturnFocus.current.focus();
+      formReturnFocus.current = null;
+    });
+  };
+
+  const closeProviderForm = () => {
+    setFormOpen(false);
+    setForm(emptyForm());
+    setShowKey(false);
+    setAdvancedOpen(false);
+  };
+
+  const openEditForm = (provider: ProviderConfiguration, trigger?: HTMLElement) => {
+    formReturnFocus.current = trigger || null;
     setForm(fromProvider(provider));
     setShowKey(false);
     setAdvancedOpen(false);
     setNotice(null);
-    setView('form');
+    setFormOpen(true);
   };
 
   const selectProvider = (providerId: string) => {
+    providerListScrollTop.current = mainRef.current?.scrollTop || 0;
     setSelectedProviderId(providerId);
-    setView('detail');
     setNotice(null);
     setAddingModel(false);
     setModelSearch('');
@@ -223,6 +261,10 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const submitProvider = async (event: React.FormEvent) => {
     event.preventDefault();
     setNotice(null);
+    if (!form.presetId && !form.name.trim()) {
+      setNotice({ kind: 'error', text: '请填写供应商显示名称' });
+      return;
+    }
     if (!form.baseUrl.trim()) {
       setNotice({ kind: 'error', text: '请填写 API 地址' });
       return;
@@ -239,7 +281,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
       return;
     }
     setBusy('save');
-    let saved: ProviderConfiguration | null = null;
+    let saved: ProviderConfiguration;
     try {
       const payload: ProviderMutation = {
         preset_id: form.presetId,
@@ -255,21 +297,25 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
       saved = form.providerId
         ? await updateProvider(form.providerId, payload)
         : await createProvider(payload);
-      setSelectedProviderId(saved.id);
-      await refreshQueries();
-      setBusy('discover');
-      try {
-        const result = await discoverProviderModels(saved.id);
-        await refreshQueries();
-        setNotice({ kind: 'success', text: result.message });
-      } catch (error) {
-        setNotice({ kind: 'error', text: `供应商已保存，但获取模型失败：${errorText(error)}` });
-      }
-      setView('detail');
     } catch (error) {
-      if (saved) setSelectedProviderId(saved.id);
-      await refreshQueries();
       setNotice({ kind: 'error', text: errorText(error) });
+      setBusy(null);
+      return;
+    }
+
+    setSection('providers');
+    setAddingModel(false);
+    setModelSearch('');
+    closeProviderForm();
+    await refreshQueries();
+    setSelectedProviderId(saved.id);
+    setBusy('discover');
+    try {
+      const result = await discoverProviderModels(saved.id);
+      await refreshQueries();
+      setNotice({ kind: 'success', text: result.message });
+    } catch (error) {
+      setNotice({ kind: 'error', text: `供应商已保存，但获取模型失败：${errorText(error)}` });
     } finally {
       setBusy(null);
     }
@@ -296,10 +342,11 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
     setBusy(`delete-provider:${selectedProvider.id}`);
     try {
       await deleteProvider(selectedProvider.id);
-      const remaining = providers.filter((provider) => provider.id !== selectedProvider.id);
-      setSelectedProviderId(remaining[0]?.id || null);
-      setView('detail');
+      setSelectedProviderId(null);
       setNotice({ kind: 'success', text: '供应商已删除' });
+      requestAnimationFrame(() => {
+        if (mainRef.current) mainRef.current.scrollTop = providerListScrollTop.current;
+      });
       await refreshQueries();
     } catch (error) {
       setNotice({ kind: 'error', text: errorText(error) });
@@ -386,7 +433,13 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
     <dialog
       ref={dialogRef}
       aria-labelledby="settings-title"
-      onClose={onClose}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!formOpen) onClose();
+      }}
+      onClose={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
       className="m-auto h-[min(86vh,760px)] w-[min(94vw,980px)] max-w-none overflow-hidden rounded-[26px] border border-[#dfdfdc] bg-white p-0 text-[#171717] shadow-[0_28px_100px_rgba(0,0,0,0.24)] backdrop:bg-black/35"
     >
@@ -397,44 +450,18 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
             <button type="button" onClick={onClose} aria-label="关闭设置" className="rounded-lg p-2 text-[#777] hover:bg-[#eaeae6] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#666]"><X size={17} /></button>
           </div>
           <nav aria-label="设置分类" className="flex gap-1.5 overflow-x-auto px-3 pb-3 sm:block sm:space-y-1 sm:overflow-visible">
-            <button type="button" onClick={() => { setSection('general'); setNotice(null); }} aria-current={section === 'general' ? 'page' : undefined} className={`flex min-w-[132px] items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${section === 'general' ? 'bg-[#202020] text-white shadow-sm' : 'text-[#555] hover:bg-[#ededE9]'}`}>
+            <button type="button" onClick={() => { setSection('general'); setSelectedProviderId(null); setNotice(null); }} aria-current={section === 'general' ? 'page' : undefined} className={`flex min-w-[132px] items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${section === 'general' ? 'bg-[#202020] text-white shadow-sm' : 'text-[#555] hover:bg-[#ededE9]'}`}>
               <SlidersHorizontal size={16} aria-hidden="true" />
               <span>通用</span>
             </button>
-            <button type="button" onClick={() => { setSection('providers'); setNotice(null); }} aria-current={section === 'providers' ? 'page' : undefined} className={`flex min-w-[132px] items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${section === 'providers' ? 'bg-[#202020] text-white shadow-sm' : 'text-[#555] hover:bg-[#ededE9]'}`}>
+            <button type="button" onClick={openProviders} aria-current={section === 'providers' ? 'page' : undefined} className={`flex min-w-[132px] items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${section === 'providers' ? 'bg-[#202020] text-white shadow-sm' : 'text-[#555] hover:bg-[#ededE9]'}`}>
               <Server size={16} aria-hidden="true" />
               <span>模型供应商</span>
             </button>
           </nav>
-          {section === 'providers' && (
-            <div className="flex min-h-0 flex-1 flex-col border-t border-[#e5e5e1] px-3 pt-3">
-              <p className="px-2 pb-2 text-xs font-medium text-[#777]">供应商</p>
-              <div className="flex gap-2 overflow-x-auto pb-2 sm:block sm:min-h-0 sm:flex-1 sm:space-y-1 sm:overflow-y-auto sm:overscroll-contain">
-                {providers.map((provider) => (
-                  <button
-                    key={provider.id}
-                    type="button"
-                    onClick={() => selectProvider(provider.id)}
-                    className={`flex min-w-[180px] items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${selectedProviderId === provider.id && view !== 'catalog' && view !== 'form' ? 'bg-white shadow-sm' : 'hover:bg-[#ededE9]'}`}
-                  >
-                    <ProviderMark name={provider.name} size="sm" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">{provider.name}</span>
-                      <span className="block text-[11px] text-[#8a8a86]">{provider.models.filter((model) => model.enabled).length} 个可用模型</span>
-                    </span>
-                    {provider.credential_configured && <KeyRound size={13} className="shrink-0 text-[#65836e]" aria-label="已配置凭据" />}
-                  </button>
-                ))}
-                {!settings.isLoading && !providers.length && <p className="rounded-xl bg-white/70 px-3 py-3 text-xs leading-5 text-[#777]">尚未添加供应商。</p>}
-              </div>
-              <div className="py-3">
-                <button type="button" onClick={openCatalog} className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#dededb] bg-white px-3 py-2.5 text-sm font-medium hover:bg-[#f1f1ee] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]"><Plus size={16} />添加供应商</button>
-              </div>
-            </div>
-          )}
         </aside>
 
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+        <main ref={mainRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
           <div className="mx-auto flex min-h-full w-full max-w-[720px] flex-col px-5 py-5 sm:px-8 sm:py-7">
             {notice && (
               <div role={notice.kind === 'error' ? 'alert' : 'status'} className={`mb-4 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-sm ${notice.kind === 'error' ? 'border-[#efd0cd] bg-[#fff5f4] text-[#8b3730]' : 'border-[#cfe2d4] bg-[#f3faf5] text-[#315d3d]'}`}>
@@ -466,72 +493,19 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
               </div>
             ) : settings.isLoading ? (
               <div className="flex flex-1 items-center justify-center gap-2 text-sm text-[#777]"><Loader2 size={18} className="animate-spin" aria-hidden="true" />正在加载设置…</div>
-            ) : view === 'catalog' ? (
-              <section aria-labelledby="provider-catalog-title">
-                <div className="flex items-start gap-3">
-                  <button type="button" onClick={() => setView('detail')} aria-label="返回供应商设置" className="mt-0.5 rounded-lg p-2 text-[#777] hover:bg-[#f1f1ee] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]"><ChevronLeft size={18} /></button>
-                  <div><h3 id="provider-catalog-title" className="text-xl font-semibold tracking-tight">选择模型供应商</h3><p className="mt-1 text-sm leading-6 text-[#777]">已知供应商会自动填写地址和协议；也可以添加自定义 OpenAI 兼容服务。</p></div>
-                </div>
-                <label htmlFor="provider-catalog-search" className="sr-only">搜索供应商</label>
-                <div className="relative mt-5"><Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#888]" aria-hidden="true" /><input id="provider-catalog-search" autoFocus value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="搜索供应商" className="h-11 w-full rounded-2xl border border-[#dededb] bg-white pl-10 pr-3 text-sm outline-none focus:border-[#8b8b88] focus:ring-2 focus:ring-[#dcdcd8]" /></div>
-                <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                  {catalog.map((preset) => (
-                    <button key={preset.id} type="button" onClick={() => openCreateForm(preset)} className="flex items-start gap-3 rounded-2xl border border-[#e6e6e2] bg-white p-3.5 text-left transition hover:border-[#cfcfca] hover:bg-[#fbfbfa] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]">
-                      <ProviderMark name={preset.name} />
-                      <span className="min-w-0"><span className="block text-sm font-semibold">{preset.name}</span><span className="mt-0.5 block text-xs leading-5 text-[#777]">{preset.description}</span></span>
-                    </button>
-                  ))}
-                  <button type="button" onClick={() => openCreateForm()} className="flex items-start gap-3 rounded-2xl border border-dashed border-[#cacac5] bg-[#fafaf8] p-3.5 text-left transition hover:border-[#999992] hover:bg-[#f4f4f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]">
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#e9e9e5]"><Plus size={18} aria-hidden="true" /></span>
-                    <span><span className="block text-sm font-semibold">自定义供应商</span><span className="mt-0.5 block text-xs leading-5 text-[#777]">输入 OpenAI Chat Completions 兼容地址</span></span>
-                  </button>
-                </div>
-                {!catalog.length && <p className="mt-8 text-center text-sm text-[#777]">没有匹配的供应商预设</p>}
-              </section>
-            ) : view === 'form' ? (
-              <section aria-labelledby="provider-form-title">
-                <div className="flex items-start gap-3">
-                  <button type="button" onClick={() => setView(form.providerId ? 'detail' : 'catalog')} aria-label="返回" className="mt-0.5 rounded-lg p-2 text-[#777] hover:bg-[#f1f1ee] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]"><ChevronLeft size={18} /></button>
-                  <div className="min-w-0 flex-1"><h3 id="provider-form-title" className="text-xl font-semibold tracking-tight">{form.providerId ? '编辑供应商' : `添加 ${form.name || '自定义供应商'}`}</h3><p className="mt-1 text-sm leading-6 text-[#777]">凭据只保存在本机后端，不会写入普通配置响应，也不会发送给 Models.dev。</p></div>
-                </div>
-                <form onSubmit={submitProvider} className="mt-6 space-y-4">
-                  <div>
-                    <label htmlFor="provider-name" className="text-sm font-medium">名称</label>
-                    <input id="provider-name" autoFocus value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} maxLength={100} placeholder="例如：公司模型网关" className={inputClass} />
-                  </div>
-                  {form.authType === 'bearer' && (
-                    <div>
-                      <label htmlFor="provider-api-key" className="text-sm font-medium">API Key</label>
-                      <div className="relative">
-                        <input id="provider-api-key" type={showKey ? 'text' : 'password'} value={form.apiKey} onChange={(event) => setForm({ ...form, apiKey: event.target.value })} autoComplete="new-password" placeholder={form.credentialConfigured ? '已保存，留空保持不变' : '输入 API Key'} className={`${inputClass} pr-11`} />
-                        <button type="button" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? '隐藏 API Key' : '显示 API Key'} className="absolute right-1 top-[11px] rounded-lg p-2 text-[#777] hover:bg-[#f2f2ef] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]">{showKey ? <EyeOff size={16} /> : <Eye size={16} />}</button>
-                      </div>
-                      <p className="mt-1.5 text-xs leading-5 text-[#777]">会使用 Bearer Authorization 请求头。</p>
-                    </div>
-                  )}
-                  <button type="button" onClick={(event) => { event.preventDefault(); setAdvancedOpen((value) => !value); }} aria-expanded={advancedOpen} className="flex items-center gap-2 rounded-lg py-1 text-sm font-medium text-[#555] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]"><ChevronDown size={16} className={`transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />高级配置</button>
-                  {advancedOpen && <div className="space-y-4 rounded-2xl border border-[#e6e6e2] bg-[#fbfbfa] p-4">
-                    <div><label htmlFor="provider-base-url" className="text-sm font-medium">API 地址</label><input id="provider-base-url" value={form.baseUrl} onChange={(event) => setForm({ ...form, baseUrl: event.target.value })} placeholder="https://api.example.com/v1" className={inputClass} /><p className="mt-1.5 text-xs text-[#777]">保留上游要求的路径前缀，系统只追加 <code>/models</code>。</p></div>
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <div><label htmlFor="provider-auth" className="text-sm font-medium">认证方式</label><select id="provider-auth" value={form.authType} onChange={(event) => setForm({ ...form, authType: event.target.value as 'bearer' | 'none' })} className={inputClass}><option value="bearer">Bearer API Key</option><option value="none">无需认证</option></select></div>
-                      <div><label htmlFor="models-dev-provider" className="text-sm font-medium">Models.dev 供应商 ID</label><input id="models-dev-provider" value={form.metadataProviderId} onChange={(event) => setForm({ ...form, metadataProviderId: event.target.value })} placeholder="例如 deepseek" className={inputClass} /><p className="mt-1.5 text-xs text-[#777]">可选，只用模型 ID 查询元数据。</p></div>
-                    </div>
-                    <div><label htmlFor="provider-headers" className="text-sm font-medium">额外请求头</label><textarea id="provider-headers" value={form.headersText} onChange={(event) => setForm({ ...form, headersText: event.target.value })} rows={3} placeholder={'{\n  "X-Custom-Header": "value"\n}'} className="mt-1.5 w-full resize-y rounded-xl border border-[#dededb] bg-white px-3 py-2 font-mono text-xs outline-none focus:border-[#8b8b88] focus:ring-2 focus:ring-[#dcdcd8]" /><p className="mt-1.5 text-xs text-[#777]">编辑已有供应商时留空会保持现有请求头；填写 <code>{}</code> 可清空。</p></div>
-                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.enabled} onChange={(event) => setForm({ ...form, enabled: event.target.checked })} className="h-4 w-4 rounded border-[#bbb] text-[#171717] focus:ring-[#777]" />在模型选择器中启用此供应商</label>
-                  </div>}
-                  <div className="flex flex-wrap items-center gap-2 pt-2">
-                    <button type="submit" disabled={busy !== null} className={primaryButtonClass}>{busy === 'save' || busy === 'discover' ? <Loader2 size={16} className="animate-spin" /> : <Server size={16} />}{busy === 'discover' ? '正在获取模型…' : '保存并获取模型'}</button>
-                    <button type="button" onClick={() => setView(form.providerId ? 'detail' : 'catalog')} disabled={busy !== null} className={secondaryButtonClass}>取消</button>
-                  </div>
-                </form>
-              </section>
             ) : selectedProvider ? (
               <section aria-labelledby="provider-detail-title">
+                <button type="button" onClick={showProviderList} className="mb-4 inline-flex items-center gap-1.5 rounded-lg py-1 pr-2 text-sm font-medium text-[#666] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]">
+                  <ChevronLeft size={17} aria-hidden="true" />
+                  <span>模型供应商</span>
+                  <ChevronRight size={13} className="text-[#aaa]" aria-hidden="true" />
+                  <span className="max-w-[240px] truncate text-[#999]">{selectedProvider.name}</span>
+                </button>
                 <div className="flex flex-wrap items-start gap-3">
                   <ProviderMark name={selectedProvider.name} />
-                  <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><h3 id="provider-detail-title" className="truncate text-xl font-semibold tracking-tight">{selectedProvider.name}</h3><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${selectedProvider.enabled ? 'bg-[#edf6ef] text-[#396447]' : 'bg-[#f0f0ed] text-[#777]'}`}>{selectedProvider.enabled ? '已启用' : '已停用'}</span></div><p className="mt-1 break-all text-xs text-[#777]">{selectedProvider.base_url}</p><div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#777]"><span className="inline-flex items-center gap-1"><KeyRound size={13} />{selectedProvider.auth_type === 'none' ? '无需认证' : selectedProvider.credential_configured ? '凭据已保存' : '缺少凭据'}</span><span className="inline-flex items-center gap-1"><ShieldCheck size={13} />只读模型发现</span></div></div>
+                  <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><h3 id="provider-detail-title" className="truncate text-xl font-semibold tracking-tight">{selectedProvider.name}</h3><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${selectedProvider.enabled ? 'bg-[#edf6ef] text-[#396447]' : 'bg-[#f0f0ed] text-[#777]'}`}>{selectedProvider.enabled ? '已启用' : '已停用'}</span></div><p className="mt-1 break-all text-xs text-[#777]">{selectedProvider.base_url}</p><div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#777]"><span className="inline-flex items-center gap-1"><KeyRound size={13} />{credentialLabel(selectedProvider)}</span><span className="inline-flex items-center gap-1"><ShieldCheck size={13} />只读模型发现</span></div></div>
                   <div className="flex items-center gap-1">
-                    <button type="button" onClick={() => openEditForm(selectedProvider)} aria-label="编辑供应商" title="编辑供应商" className="rounded-lg p-2 text-[#777] hover:bg-[#f1f1ee] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]"><Pencil size={16} /></button>
+                    <button type="button" onClick={(event) => openEditForm(selectedProvider, event.currentTarget)} aria-label="编辑供应商" title="编辑供应商" className="rounded-lg p-2 text-[#777] hover:bg-[#f1f1ee] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]"><Pencil size={16} /></button>
                     <button type="button" onClick={() => void removeProvider()} disabled={busy !== null} aria-label="删除供应商" title="删除供应商" className="rounded-lg p-2 text-[#8b4b45] hover:bg-[#fbefee] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#8b4b45]"><Trash2 size={16} /></button>
                   </div>
                 </div>
@@ -569,15 +543,161 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </div>
               </section>
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center text-center">
-                <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f1f1ee]"><Server size={25} className="text-[#666]" aria-hidden="true" /></span>
-                <h3 className="mt-4 text-lg font-semibold">添加一个模型供应商</h3>
-                <p className="mt-1 max-w-sm text-sm leading-6 text-[#777]">选择 OpenAI、百炼、DeepSeek 等预设，或接入自己的 OpenAI 兼容服务。</p>
-                <button type="button" onClick={openCatalog} className={`${primaryButtonClass} mt-5`}><Plus size={16} />添加供应商</button>
-              </div>
+              <section aria-labelledby="provider-list-title">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 id="provider-list-title" className="text-xl font-semibold tracking-tight">模型供应商</h3>
+                    <p className="mt-1 text-sm leading-6 text-[#777]">管理模型服务及其可用模型。</p>
+                  </div>
+                  <button type="button" onClick={(event) => openCreateForm(event.currentTarget)} className={primaryButtonClass}><Plus size={16} />添加供应商</button>
+                </div>
+                {providers.length ? (
+                  <div className="mt-6 divide-y divide-[#eeeeeb] overflow-hidden rounded-2xl border border-[#e5e5e1] bg-white">
+                    {providers.map((provider) => {
+                      const enabledCount = provider.models.filter((model) => model.enabled).length;
+                      return <button key={provider.id} type="button" onClick={() => selectProvider(provider.id)} className="group flex w-full items-center gap-3 px-4 py-4 text-left transition hover:bg-[#fafaf8] focus-visible:bg-[#f7f7f5] focus-visible:outline-none">
+                        <ProviderMark name={provider.name} />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-sm font-semibold">{provider.name}</span>
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${provider.enabled ? 'bg-[#edf6ef] text-[#396447]' : 'bg-[#f0f0ed] text-[#777]'}`}>{provider.enabled ? '已启用' : '已停用'}</span>
+                          </span>
+                          <span className="mt-1 block text-xs leading-5 text-[#777]">
+                            {provider.models.length ? `${provider.models.length} 个已发现模型 · ${enabledCount} 个已启用` : '尚未同步模型'}
+                            {' · '}
+                            {credentialLabel(provider)}
+                          </span>
+                        </span>
+                        <ChevronRight size={18} className="shrink-0 text-[#aaa] transition group-hover:translate-x-0.5 group-hover:text-[#555]" aria-hidden="true" />
+                      </button>;
+                    })}
+                  </div>
+                ) : (
+                  <div className="mt-6 flex flex-col items-center rounded-2xl border border-[#e6e6e2] bg-[#fbfbfa] px-6 py-12 text-center">
+                    <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f0f0ed]"><Server size={25} className="text-[#666]" aria-hidden="true" /></span>
+                    <h4 className="mt-4 text-base font-semibold">尚未添加模型供应商</h4>
+                    <p className="mt-1 max-w-sm text-sm leading-6 text-[#777]">选择已有供应商预设，或接入自己的 OpenAI 兼容服务。</p>
+                    <button type="button" onClick={(event) => openCreateForm(event.currentTarget)} className={`${primaryButtonClass} mt-5`}><Plus size={16} />添加供应商</button>
+                  </div>
+                )}
+              </section>
             )}
           </div>
         </main>
+
+        <dialog
+          ref={formDialogRef}
+          aria-labelledby="provider-form-title"
+          onClose={restoreFormFocus}
+          onCancel={(event) => {
+            event.preventDefault();
+            if (busy === null) closeProviderForm();
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && busy === null) closeProviderForm();
+          }}
+          className="m-auto max-h-[min(90vh,760px)] w-[min(92vw,640px)] max-w-none overflow-hidden rounded-[24px] border border-[#dfdfdc] bg-white p-0 text-[#171717] shadow-[0_24px_80px_rgba(0,0,0,0.26)] backdrop:bg-black/25"
+        >
+          <form onSubmit={submitProvider} className="flex max-h-[min(90vh,760px)] flex-col">
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#ececea] px-5 py-4 sm:px-6">
+              <div>
+                <h3 id="provider-form-title" className="text-lg font-semibold tracking-tight">{form.providerId ? '编辑模型供应商' : '添加模型供应商'}</h3>
+                <p className="mt-1 text-xs leading-5 text-[#777]">凭据只保存在本机后端，配置接口和目录查询都不会返回明文。</p>
+              </div>
+              <button type="button" onClick={closeProviderForm} disabled={busy !== null} aria-label="关闭供应商表单" className="rounded-lg p-2 text-[#777] hover:bg-[#f1f1ee] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] disabled:opacity-40"><X size={17} /></button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+              {notice && (
+                <div role={notice.kind === 'error' ? 'alert' : 'status'} className={`flex items-start gap-2 rounded-xl border px-3 py-2.5 text-sm ${notice.kind === 'error' ? 'border-[#efd0cd] bg-[#fff5f4] text-[#8b3730]' : 'border-[#cfe2d4] bg-[#f3faf5] text-[#315d3d]'}`}>
+                  {notice.kind === 'error' ? <AlertCircle size={17} className="mt-0.5 shrink-0" aria-hidden="true" /> : <Check size={17} className="mt-0.5 shrink-0" aria-hidden="true" />}
+                  <span className="min-w-0 flex-1">{notice.text}</span>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="provider-type" className="text-sm font-medium">供应商类型</label>
+                <select
+                  id="provider-type"
+                  autoFocus
+                  value={form.presetId || ''}
+                  disabled={Boolean(form.providerId) || busy !== null}
+                  onChange={(event) => {
+                    const preset = presets.find((item) => item.id === event.target.value);
+                    setForm(emptyForm(preset));
+                    setShowKey(false);
+                    setAdvancedOpen(!preset);
+                    setNotice(null);
+                  }}
+                  className={inputClass}
+                >
+                  <option value="">自定义供应商</option>
+                  {presets.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
+                </select>
+                <p className="mt-1.5 text-xs leading-5 text-[#777]">{selectedPreset?.description || '输入兼容 OpenAI Chat Completions 的服务地址和认证信息。'}{form.providerId ? ' 编辑已有供应商时不能更改类型。' : ''}</p>
+              </div>
+
+              <div>
+                <label htmlFor="provider-name" className="text-sm font-medium">显示名称</label>
+                <input id="provider-name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} maxLength={100} placeholder="例如：公司模型网关" className={inputClass} />
+              </div>
+
+              {!form.presetId && (
+                <div>
+                  <label htmlFor="provider-base-url" className="text-sm font-medium">API 地址</label>
+                  <input id="provider-base-url" value={form.baseUrl} onChange={(event) => setForm({ ...form, baseUrl: event.target.value })} placeholder="https://api.example.com/v1" className={inputClass} />
+                  <p className="mt-1.5 text-xs leading-5 text-[#777]">保留上游要求的路径前缀，系统只追加 <code>/models</code>。</p>
+                </div>
+              )}
+
+              {form.authType === 'bearer' ? (
+                <div>
+                  <label htmlFor="provider-api-key" className="text-sm font-medium">API Key</label>
+                  <div className="relative">
+                    <input id="provider-api-key" type={showKey ? 'text' : 'password'} value={form.apiKey} onChange={(event) => setForm({ ...form, apiKey: event.target.value })} autoComplete="new-password" placeholder={form.credentialConfigured ? '已保存，留空保持不变' : '输入 API Key'} className={`${inputClass} pr-11`} />
+                    <button type="button" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? '隐藏 API Key' : '显示 API Key'} className="absolute right-1 top-[11px] rounded-lg p-2 text-[#777] hover:bg-[#f2f2ef] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]">{showKey ? <EyeOff size={16} /> : <Eye size={16} />}</button>
+                  </div>
+                </div>
+              ) : (
+                <p className="rounded-xl bg-[#f5f5f2] px-3 py-2.5 text-xs leading-5 text-[#666]">此供应商不需要认证凭据。</p>
+              )}
+
+              <button type="button" onClick={() => setAdvancedOpen((value) => !value)} aria-expanded={advancedOpen} className="flex items-center gap-2 rounded-lg py-1 text-sm font-medium text-[#555] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777]">
+                <ChevronDown size={16} className={`transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
+                高级设置
+              </button>
+              {advancedOpen && <div className="space-y-4 rounded-2xl border border-[#e6e6e2] bg-[#fbfbfa] p-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="provider-api-format" className="text-sm font-medium">API 协议</label>
+                    <select id="provider-api-format" value="openai-chat" disabled className={inputClass}><option value="openai-chat">OpenAI Chat Completions</option></select>
+                  </div>
+                  <div>
+                    <label htmlFor="provider-auth" className="text-sm font-medium">认证方式</label>
+                    <select id="provider-auth" value={form.authType} onChange={(event) => setForm({ ...form, authType: event.target.value as 'bearer' | 'none' })} className={inputClass}><option value="bearer">Bearer API Key</option><option value="none">无需认证</option></select>
+                  </div>
+                </div>
+                {form.presetId && <div><label htmlFor="provider-preset-base-url" className="text-sm font-medium">API 地址</label><input id="provider-preset-base-url" value={form.baseUrl} onChange={(event) => setForm({ ...form, baseUrl: event.target.value })} className={inputClass} /></div>}
+                <div>
+                  <label htmlFor="models-dev-provider" className="text-sm font-medium">Models.dev 供应商 ID</label>
+                  <input id="models-dev-provider" value={form.metadataProviderId} onChange={(event) => setForm({ ...form, metadataProviderId: event.target.value })} placeholder="例如 deepseek" className={inputClass} />
+                  <p className="mt-1.5 text-xs leading-5 text-[#777]">可选，只用于按模型 ID 查询元数据。</p>
+                </div>
+                <div>
+                  <label htmlFor="provider-headers" className="text-sm font-medium">额外请求头</label>
+                  <textarea id="provider-headers" value={form.headersText} onChange={(event) => setForm({ ...form, headersText: event.target.value })} rows={3} placeholder={'{\n  "X-Custom-Header": "value"\n}'} className="mt-1.5 w-full resize-y rounded-xl border border-[#dededb] bg-white px-3 py-2 font-mono text-xs outline-none focus:border-[#8b8b88] focus:ring-2 focus:ring-[#dcdcd8]" />
+                  <p className="mt-1.5 text-xs leading-5 text-[#777]">编辑已有供应商时留空会保持现有请求头；填写 <code>{}</code> 可清空。</p>
+                </div>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.enabled} onChange={(event) => setForm({ ...form, enabled: event.target.checked })} className="h-4 w-4 rounded border-[#bbb] text-[#171717] focus:ring-[#777]" />在模型选择器中启用此供应商</label>
+              </div>}
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[#ececea] bg-[#fbfbfa] px-5 py-3 sm:px-6">
+              <button type="button" onClick={closeProviderForm} disabled={busy !== null} className={secondaryButtonClass}>取消</button>
+              <button type="submit" disabled={busy !== null} className={primaryButtonClass}>{busy === 'save' ? <Loader2 size={16} className="animate-spin" /> : form.providerId ? <Check size={16} /> : <Plus size={16} />}{busy === 'save' ? '保存中…' : form.providerId ? '保存更改' : '添加供应商'}</button>
+            </div>
+          </form>
+        </dialog>
       </div>
     </dialog>
   );
