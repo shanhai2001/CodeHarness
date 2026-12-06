@@ -328,14 +328,14 @@ export default function ChatContainer() {
           <div className="relative min-w-0 shrink-0">
             <label htmlFor="agent-mode" className="sr-only">权限模式</label>
             <select id="agent-mode" value={currentWorkspace ? (isLoading && agent.runMode ? agent.runMode : mode) : 'read-only'} disabled={!currentWorkspace || isLoading} onChange={(event) => setMode(event.target.value as AgentMode)} title={(isLoading && agent.runMode ? agent.runMode : mode) === 'workspace-write' ? '可修改工作区文件，不执行命令' : '只读工作区文件'} className="max-w-[104px] appearance-none rounded-full py-2 pl-3 pr-7 text-sm text-[#555] hover:bg-[#f1f1f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#555] disabled:opacity-60 sm:max-w-none">
-              <option value="read-only">只读</option>
+              <option value="read-only">{currentWorkspace ? '只读' : '默认'}</option>
               <option value="workspace-write">自动</option>
             </select>
             <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#777]" />
           </div>
           <div className="relative min-w-0 shrink">
             <label htmlFor="agent-model" className="sr-only">模型</label>
-            <select id="agent-model" aria-label="模型" value={isLoading && agent.runModel ? agent.runModel : model} disabled={isLoading || !modelOptions.data || modelOptions.data.models.length < 2} onChange={(event) => { setModel(event.target.value); setEffort(''); }} title={modelOptions.isError ? '无法加载模型配置' : (isLoading && agent.runModel ? agent.runModel : model) || '选择模型'} className="max-w-[100px] appearance-none truncate rounded-full py-2 pl-3 pr-7 text-sm text-[#555] hover:bg-[#f1f1f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#555] disabled:opacity-60 sm:max-w-[200px]">
+            <select id="agent-model" aria-label="模型" value={isLoading && agent.runModel ? agent.runModel : model} disabled={isLoading || !modelOptions.data?.models.length} onChange={(event) => { setModel(event.target.value); setEffort(''); }} title={modelOptions.isError ? '无法加载模型配置' : (isLoading && agent.runModel ? agent.runModel : model) || '选择模型'} className="max-w-[100px] appearance-none truncate rounded-full py-2 pl-3 pr-7 text-sm text-[#555] hover:bg-[#f1f1f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#555] disabled:opacity-60 sm:max-w-[200px]">
               {!modelOptions.data?.models.length && <option value="">{modelOptions.isError ? '模型不可用' : modelOptions.isLoading ? '加载模型…' : '未配置模型'}</option>}
               {agent.runModel && !modelOptions.data?.models.some((item) => item.id === agent.runModel) && <option value={agent.runModel}>{agent.runModel}</option>}
               {modelOptions.data?.models.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
