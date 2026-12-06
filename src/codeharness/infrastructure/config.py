@@ -18,9 +18,17 @@ class ModelCapabilityOverride(BaseModel):
     )
     default_reasoning: str | None = Field(default=None, description="Default reasoning level for this model")
 
+    @model_validator(mode="after")
+    def validate_default(self):
+        if self.default_reasoning is not None and self.default_reasoning not in (self.reasoning_options or []):
+            raise ValueError("Default reasoning must be one of the configured options")
+        return self
+
     @field_validator("reasoning_options")
     @classmethod
     def unique_options(cls, value):
+        if value is not None and any(option not in {"low", "medium", "high", "xhigh"} for option in value):
+            raise ValueError("Unsupported reasoning option")
         if value is not None and len(value) != len(set(value)):
             raise ValueError("Reasoning options must be unique")
         return value

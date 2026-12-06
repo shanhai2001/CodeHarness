@@ -111,3 +111,8 @@ def test_model_config_different_providers_same_model():
     )
     
     assert len(config.capability_overrides) == 2
+
+
+def test_invalid_default_rejected():
+    with pytest.raises(ValidationError, match="Default reasoning"):
+        ModelCapabilityOverride(provider_id="openai", model_id="model", reasoning_options=["low"], default_reasoning="high")

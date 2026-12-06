@@ -22,3 +22,13 @@ def test_openai_provider_only_effort():
     controls = provider.supported_reasoning_controls()
     
     assert controls == {"effort"}
+
+
+def test_run_options_do_not_mutate_shared_provider():
+    provider = OpenAIProvider(api_key="test", model="original")
+    selected = provider.with_options("other", "high", True)
+    params = {"temperature": 0.7}
+    selected._apply_options(params)
+    assert params == {"reasoning_effort": "high"}
+    assert provider.model == "original"
+    assert provider.reasoning_effort is None

@@ -231,3 +231,15 @@ def test_get_model_info_display_name_defaults_to_id(registry):
     model_info = registry.get_model_info("openai", "gpt-4o")
     
     assert model_info.display_name == "gpt-4o"
+
+
+def test_explicit_null_override_disables_catalog_capability(registry, sample_capabilities):
+    registry._capabilities_cache = sample_capabilities
+    result = registry.list_models([("openai", "gpt-4o", None)], {"openai:gpt-4o": None})
+    assert result[0].reasoning is None
+
+
+def test_empty_supported_controls_do_not_enable_effort(sample_capabilities):
+    registry = ModelRegistry(Path("/tmp"), supported_controls=set())
+    registry._capabilities_cache = sample_capabilities
+    assert registry.get_model_info("openai", "gpt-4o").reasoning is None

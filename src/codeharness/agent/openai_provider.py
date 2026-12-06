@@ -23,6 +23,8 @@ class OpenAIProvider:
         """
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         self.model = model
+        self.reasoning_effort = None
+        self.omit_temperature = False
 
     def supported_reasoning_controls(self) -> set[str]:
         """
@@ -35,6 +37,22 @@ class OpenAIProvider:
             {"effort"} - Only effort levels are supported
         """
         return {"effort"}
+
+    def with_options(self, model: str, reasoning_effort: str | None, omit_temperature: bool):
+        """Return a run-specific provider without changing the shared client."""
+        from copy import copy
+
+        provider = copy(self)
+        provider.model = model
+        provider.reasoning_effort = reasoning_effort
+        provider.omit_temperature = omit_temperature
+        return provider
+
+    def _apply_options(self, params: dict) -> None:
+        if self.omit_temperature:
+            params.pop("temperature", None)
+        if self.reasoning_effort is not None:
+            params["reasoning_effort"] = self.reasoning_effort
 
     async def generate(
         self,
@@ -53,6 +71,8 @@ class OpenAIProvider:
             "messages": openai_messages,
             "temperature": temperature,
         }
+
+        self._apply_options(params)
 
         if max_tokens:
             params["max_tokens"] = max_tokens
@@ -114,6 +134,8 @@ class OpenAIProvider:
             "temperature": temperature,
             "stream": True,
         }
+
+        self._apply_options(params)
 
         if max_tokens:
             params["max_tokens"] = max_tokens

@@ -29,6 +29,7 @@ async def test_fetch_capabilities_success(client):
     mock_data = {"openai": {"models": {}}}
     
     with patch("aiohttp.ClientSession") as mock_session:
+        mock_session.return_value.__aenter__.return_value.get = MagicMock()
         mock_response = AsyncMock()
         mock_response.status = 200
         mock_response.json = AsyncMock(return_value=mock_data)
@@ -43,7 +44,7 @@ async def test_fetch_capabilities_success(client):
 async def test_fetch_capabilities_timeout(client):
     """Test API timeout handling."""
     with patch("aiohttp.ClientSession") as mock_session:
-        mock_session.return_value.__aenter__.return_value.get.side_effect = Exception("Timeout")
+        mock_session.return_value.__aenter__.return_value.get = MagicMock(side_effect=TimeoutError())
         
         result = await client.fetch_capabilities()
         assert result is None
@@ -53,6 +54,7 @@ async def test_fetch_capabilities_timeout(client):
 async def test_fetch_capabilities_non_200(client):
     """Test non-200 status code."""
     with patch("aiohttp.ClientSession") as mock_session:
+        mock_session.return_value.__aenter__.return_value.get = MagicMock()
         mock_response = AsyncMock()
         mock_response.status = 500
         
@@ -92,34 +94,6 @@ def test_load_cache_invalid_json(client):
     assert cache is None
 
 
-def test_is_cache_expired_no_cache(client):
-    """Test expiration check with no cache."""
-    assert client.is_cache_expired() is True
-
-
-def test_is_cache_expired_fresh(client):
-    """Test expiration check with fresh cache."""
-    test_data = {"test": "data"}
-    client.save_cache(test_data)
-    
-    assert client.is_cache_expired(max_age_hours=24.0) is False
-
-
-def test_is_cache_expired_stale(client):
-    """Test expiration check with stale cache."""
-    test_data = {"test": "data"}
-    client.save_cache(test_data)
-    
-    # Modify timestamp to be 25 hours old
-    cache = client.load_cache()
-    cache["timestamp"] = time.time() - (25 * 3600)
-    
-    with open(client.cache_file, "w") as f:
-        json.dump(cache, f)
-    
-    assert client.is_cache_expired(max_age_hours=24.0) is True
-
-
 @pytest.mark.asyncio
 async def test_get_capabilities_uses_cache(client):
     """Test that get_capabilities uses cache when fresh."""
@@ -134,7 +108,7 @@ async def test_get_capabilities_uses_cache(client):
 
 
 @pytest.mark.asyncio
-async def test_get_capabilities_refreshes_expired(client):
+async def test_get_capabilities_refreshes_only_when_requested(client):
     """Test that get_capabilities refreshes expired cache."""
     old_data = {"old": "data"}
     new_data = {"new": "data"}
@@ -150,7 +124,7 @@ async def test_get_capabilities_refreshes_expired(client):
     
     # Mock API to return new data
     with patch.object(client, "fetch_capabilities", return_value=new_data):
-        result = await client.get_capabilities()
+        result = await client.get_capabilities(force_refresh=True)
         assert result == new_data
 
 
@@ -168,7 +142,7 @@ async def test_get_capabilities_fallback_to_stale(client):
     
     # Mock API failure
     with patch.object(client, "fetch_capabilities", return_value=None):
-        result = await client.get_capabilities()
+        result = await client.get_capabilities(force_refresh=True)
         assert result == stale_data
 
 
@@ -178,3 +152,19 @@ async def test_get_capabilities_no_cache_no_api(client):
     with patch.object(client, "fetch_capabilities", return_value=None):
         result = await client.get_capabilities()
         assert result is None
+
+
+@pytest.mark.asyncio
+async def test_old_cache_does_not_trigger_refresh(client):
+    client.save_cache({"openai": {"models": {}}})
+    cache = client.load_cache()
+    cache["timestamp"] = 1
+    client.cache_file.write_text(json.dumps(cache))
+    with patch.object(client, "fetch_capabilities", new_callable=AsyncMock) as fetch:
+        assert await client.get_capabilities() == cache["data"]
+        fetch.assert_not_awaited()
+
+
+def test_invalid_timestamp_is_rejected(client):
+    client.cache_file.write_text(json.dumps({"timestamp": "bad", "data": {}}))
+    assert client.load_cache() is None

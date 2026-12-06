@@ -51,7 +51,7 @@ class ModelRegistry:
             supported_controls: Set of supported control types (e.g., {"effort", "toggle"})
         """
         self.client = ModelsDevClient(cache_dir)
-        self.supported_controls = supported_controls or {"effort"}
+        self.supported_controls = {"effort"} if supported_controls is None else supported_controls
         self._capabilities_cache: dict[str, Any] | None = None
 
     async def load_capabilities(self, force_refresh: bool = False) -> None:
@@ -179,7 +179,7 @@ class ModelRegistry:
     def list_models(
         self,
         models: list[tuple[str, str, str | None]],  # [(provider_id, model_id, display_name)]
-        user_overrides: dict[str, ReasoningConfig] | None = None,
+        user_overrides: dict[str, ReasoningConfig | None] | None = None,
     ) -> list[ModelInfo]:
         """
         Get information for multiple models.
@@ -196,8 +196,9 @@ class ModelRegistry:
 
         for provider_id, model_id, display_name in models:
             override_key = f"{provider_id}:{model_id}"
-            override = user_overrides.get(override_key)
-            model_info = self.get_model_info(provider_id, model_id, display_name, override)
+            model_info = self.get_model_info(provider_id, model_id, display_name)
+            if override_key in user_overrides:
+                model_info.reasoning = user_overrides[override_key]
             result.append(model_info)
 
         return result

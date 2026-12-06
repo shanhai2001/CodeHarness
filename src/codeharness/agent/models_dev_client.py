@@ -78,7 +78,7 @@ class ModelsDevClient:
             with open(self.cache_file, "r", encoding="utf-8") as f:
                 cache = json.load(f)
 
-            if not isinstance(cache, dict) or "data" not in cache or "timestamp" not in cache:
+            if not isinstance(cache, dict) or not isinstance(cache.get("data"), dict) or not isinstance(cache.get("timestamp"), (int, float)):
                 logger.warning("Invalid cache file format")
                 return None
 
@@ -121,39 +121,11 @@ class ModelsDevClient:
             logger.error("Failed to save Models.dev cache: %s", e)
             return False
 
-    def is_cache_expired(self, max_age_hours: float = 24.0) -> bool:
-        """
-        Check if cache is expired.
-
-        Args:
-            max_age_hours: Maximum cache age in hours
-
-        Returns:
-            True if cache is expired or doesn't exist
-        """
-        cache = self.load_cache()
-        if cache is None:
-            return True
-
-        age_seconds = time.time() - cache["timestamp"]
-        age_hours = age_seconds / 3600
-        return age_hours >= max_age_hours
-
     async def get_capabilities(self, force_refresh: bool = False) -> dict[str, Any] | None:
-        """
-        Get model capabilities, using cache if available and not expired.
-
-        Args:
-            force_refresh: Force fetch from API even if cache is valid
-
-        Returns:
-            Capabilities data, or None if unavailable
-        """
-        # Try cache first if not forcing refresh
-        if not force_refresh and not self.is_cache_expired():
+        """Use the saved catalog until an explicit refresh is requested."""
+        if not force_refresh:
             cache = self.load_cache()
             if cache is not None:
-                logger.debug("Using cached Models.dev capabilities")
                 return cache["data"]
 
         # Fetch from API

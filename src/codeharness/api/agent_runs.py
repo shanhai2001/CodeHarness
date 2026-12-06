@@ -82,93 +82,64 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
             raise HTTPException(status_code=503, detail="Database not initialized")
         return db
 
-    def model_options(provider):
+    async def model_options(provider, force_refresh=False):
         config = get_model_config()
-        default_id = getattr(provider, "model", None)
-        choices = {item.id: list(item.reasoning_efforts) for item in config.choices} if config and callable(getattr(provider, "with_options", None)) else {}
-        if default_id and default_id not in choices:
-            choices[default_id] = []
-        return default_id, choices
+        default_model = getattr(provider, "model", None)
+        if provider is None or config is None:
+            return default_model, []
+        controls = getattr(provider, "supported_reasoning_controls", lambda: set())()
+        if not callable(getattr(provider, "with_options", None)):
+            controls = set()
+        registry = ModelRegistry(Path.home() / ".codeharness", supported_controls=controls)
+        try:
+            await registry.load_capabilities(force_refresh)
+        except Exception as exc:
+            logger.warning("Failed to load Models.dev capabilities: %s", exc)
+        provider_id = config.provider
+        choices = list(config.choices)
+        if default_model and all(choice.id != default_model for choice in choices):
+            from codeharness.infrastructure.config import ModelChoice
+            choices.append(ModelChoice(id=default_model))
+        overrides = {}
+        for choice in choices:
+            if choice.reasoning_efforts and "effort" in controls:
+                overrides[f"{provider_id}:{choice.id}"] = ReasoningConfig(
+                    options=[ReasoningOption(id=opt, label=opt.capitalize()) for opt in choice.reasoning_efforts]
+                )
+        for override in config.capability_overrides:
+            options = override.reasoning_options
+            overrides[f"{override.provider_id}:{override.model_id}"] = (
+                ReasoningConfig(options=[ReasoningOption(id=opt, label=opt.capitalize()) for opt in options],
+                                default_option=override.default_reasoning)
+                if options and "effort" in controls else None
+            )
+        infos = registry.list_models([(provider_id, c.id, c.id) for c in choices], overrides)
+        for info in infos:
+            if info.reasoning:
+                info.reasoning.options = [option for option in info.reasoning.options
+                                          if option.id in {"low", "medium", "high", "xhigh"}]
+                if not info.reasoning.options:
+                    info.reasoning = None
+        return default_model, infos
 
     @router.get("/api/model-options")
     async def get_model_options():
-        """Get available models with their reasoning capabilities."""
-        provider = get_provider()
-        config = get_model_config()
-
-        if provider is None or config is None:
-            return {"default_model": None, "models": []}
-
-        # Get current model as default
-        default_model = getattr(provider, "model", None)
-
-        # Initialize model registry
-        data_dir = Path.home() / ".codeharness"
-        registry = ModelRegistry(data_dir, supported_controls={"effort"})
-
-        # Load Models.dev capabilities (non-blocking, use cache if available)
-        try:
-            await registry.load_capabilities()
-        except Exception as e:
-            logger.warning("Failed to load Models.dev capabilities: %s", e)
-
-        # Build user overrides from config
-        user_overrides = {}
-        for override in config.capability_overrides:
-            override_key = f"{override.provider_id}:{override.model_id}"
-            reasoning_config = None
-            if override.reasoning_options is not None:
-                # User explicitly configured options (could be empty list)
-                options = [
-                    ReasoningOption(id=opt, label=opt.capitalize())
-                    for opt in override.reasoning_options
-                ]
-                reasoning_config = ReasoningConfig(
-                    options=options,
-                    default_option=override.default_reasoning
-                )
-            # None reasoning_config means disable control entirely
-            user_overrides[override_key] = reasoning_config
-
-        # Build model list from config.choices (legacy) or use default model
-        models_to_query = []
-        if config.choices:
-            # Use configured model choices
-            for choice in config.choices:
-                # Assume openai provider for now (TODO: provider detection)
-                models_to_query.append(("openai", choice.id, choice.id))
-        elif default_model:
-            # Use default model only
-            models_to_query.append(("openai", default_model, default_model))
-
-        # Get model info from registry
-        model_infos = registry.list_models(models_to_query, user_overrides)
-
-        # Convert to API response format
+        from dataclasses import asdict
+        default_model, infos = await model_options(get_provider())
         models = []
-        for info in model_infos:
-            model_dict = {
-                "id": info.id,
-                "provider_id": info.provider_id,
-                "display_name": info.display_name,
-            }
+        for info in infos:
+            item = asdict(info)
+            if item["reasoning"] is None:
+                item.pop("reasoning")
+            elif item["reasoning"]["default_option"] is None:
+                item["reasoning"].pop("default_option")
+            models.append(item)
+        return {"default_model": default_model, "models": models}
 
-            if info.reasoning is not None:
-                model_dict["reasoning"] = {
-                    "options": [
-                        {"id": opt.id, "label": opt.label}
-                        for opt in info.reasoning.options
-                    ]
-                }
-                if info.reasoning.default_option:
-                    model_dict["reasoning"]["default_option"] = info.reasoning.default_option
-
-            models.append(model_dict)
-
-        return {
-            "default_model": default_model,
-            "models": models
-        }
+    @router.post("/api/model-options/refresh")
+    async def refresh_model_options():
+        await model_options(get_provider(), force_refresh=True)
+        return await get_model_options()
 
     async def owned_run(db, workspace_id, run_id):
         async with db.get_session() as session:
@@ -281,7 +252,8 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
         db, provider = require_ready()
         workspace_id = None if workspace_id == "-" else workspace_id
         mode = PermissionMode(request.permission_mode)
-        default_model, choices = model_options(provider)
+        default_model, infos = await model_options(provider)
+        choices = {info.id: [option.id for option in info.reasoning.options] if info.reasoning else [] for info in infos}
         selected_model = request.model_id or default_model
         omit_temperature = bool(choices.get(selected_model, []))
         if workspace_id is None and mode != PermissionMode.READ_ONLY:
