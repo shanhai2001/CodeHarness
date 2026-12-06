@@ -65,7 +65,7 @@ export default function ChatContainer() {
     const allowed = info.reasoning?.options.map((option) => option.id) || [];
     let saved: string | null = null;
     try { saved = localStorage.getItem(`codeharness:reasoning:${info.provider_id}:${info.id}`); } catch { /* storage may be unavailable */ }
-    const selected = saved === null ? info.reasoning?.default_option || '' : saved;
+    const selected = saved === null ? '' : saved;
     setEffort(selected && allowed.includes(selected as ReasoningEffort) ? selected as ReasoningEffort : '');
   }, [model, modelOptions.data]);
 

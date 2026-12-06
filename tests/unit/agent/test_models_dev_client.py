@@ -188,3 +188,40 @@ async def test_failed_new_provider_fetch_preserves_cache_and_retries(client):
         assert not await client.ensure_provider("new")
         assert fetch.await_count == 2
         assert client.load_cache()["providers"] == ["old"]
+
+
+@pytest.mark.asyncio
+async def test_models_use_v2_once_and_refresh_for_new_model(client):
+    data = {'id': 'openai', 'models': {'a': {'capabilities': {'reasoning': {'supported': False}}}, 'b': {'capabilities': {'reasoning': {'supported': False}}}}}
+    with patch.object(client, 'fetch_capabilities', new_callable=AsyncMock, return_value=data) as fetch:
+        assert await client.ensure_models('openai', ['a'])
+        assert await client.ensure_models('openai', ['a'])
+        assert await client.ensure_models('openai', ['a', 'b'])
+        assert fetch.await_count == 2
+        assert client.load_v2_provider('openai')['checked_models'] == ['a', 'b']
+
+
+@pytest.mark.asyncio
+async def test_v2_failure_falls_back_to_v1_and_preserves_existing_providers(client):
+    client.save_cache({'other': {'models': {}}})
+    v1 = {'openai': {'models': {'a': {'reasoning': True}}}}
+    with patch.object(client, 'fetch_capabilities', new_callable=AsyncMock, side_effect=[None, v1]) as fetch:
+        assert await client.ensure_models('openai', ['a'])
+        assert fetch.await_count == 2
+        assert set(client.load_cache()['data']) == {'openai', 'other'}
+
+
+@pytest.mark.asyncio
+async def test_invalid_provider_id_cannot_escape_cache_dir(client):
+    with patch.object(client, 'fetch_capabilities', new_callable=AsyncMock) as fetch:
+        assert not await client.ensure_models('../other', ['a'])
+        fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_v2_and_failed_v1_is_retried_next_time(client):
+    partial = {'id': 'openai', 'models': {}}
+    with patch.object(client, 'fetch_capabilities', new_callable=AsyncMock, side_effect=[partial, None, partial, None]) as fetch:
+        assert not await client.ensure_models('openai', ['missing'])
+        assert not await client.ensure_models('openai', ['missing'])
+        assert fetch.await_count == 4

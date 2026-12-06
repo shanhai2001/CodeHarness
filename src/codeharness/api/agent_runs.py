@@ -91,11 +91,17 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
         if not callable(getattr(provider, "with_options", None)):
             controls = set()
         registry = ModelRegistry(get_data_dir(), supported_controls=controls)
+        provider_id = config.provider
+        model_ids = [item.id for item in config.choices]
+        if default_model and default_model not in model_ids:
+            model_ids.append(default_model)
         try:
-            await registry.load_capabilities(force_refresh)
+            refreshed = await registry.load_capabilities(force_refresh, provider_id, model_ids)
         except Exception as exc:
             logger.warning("Failed to load Models.dev capabilities: %s", exc)
-        provider_id = config.provider
+            refreshed = False
+        if force_refresh and not refreshed:
+            raise HTTPException(status_code=503, detail="无法更新模型能力，已保留现有缓存")
         choices = list(config.choices)
         if default_model and all(choice.id != default_model for choice in choices):
             from codeharness.infrastructure.config import ModelChoice
@@ -129,6 +135,8 @@ def make_agent_router(get_database: Callable, get_provider: Callable, get_model_
         models = []
         for info in infos:
             item = asdict(info)
+            if not item["reasoning_supported"]:
+                item.pop("reasoning_supported")
             if item["reasoning"] is None:
                 item.pop("reasoning")
             elif item["reasoning"]["default_option"] is None:

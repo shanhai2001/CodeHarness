@@ -136,7 +136,7 @@ async def lifespan(app: FastAPI):
                 provider_id=app_config.model.provider,
             )
             capability_task = asyncio.create_task(
-                ModelsDevClient(app_config.data_dir).ensure_provider(app_config.model.provider)
+                ModelsDevClient(app_config.data_dir).ensure_models(app_config.model.provider, list(dict.fromkeys([app_config.model.model, *(choice.id for choice in app_config.model.choices)])))
             )
             logger.info("Model provider initialized successfully")
         else:

@@ -15,9 +15,9 @@
 
 ### 2.1 Models.dev 接入
 
-首期使用公开的 V1 API：`GET https://models.dev/api.json`。根据目录中的 Provider ID 和 Model ID 精确匹配。
+优先使用 V2 供应商 API：`GET https://models.dev/experimental/v2.0/providers/{provider_id}.json`；V2 不可用、缺少模型或推理字段无效时使用 V1 `GET https://models.dev/api.json`。根据 Provider ID 和 Model ID 精确匹配。
 
-Models.dev 的官方仓库说明，V1 的 `reasoning_options` 由 V2 的 `capabilities.reasoning` 派生。V1 中的 `reasoning` 布尔值只表示推理能力，不能据此推断具体等级。V2 的能力结构可作为未来扩展参考，首期不同时维护两套解析器。
+V2 的 `capabilities.reasoning` 表达 supported、toggle、effort 和 default；V1 的 `reasoning_options` 用于兜底。仅有 supported 不等于可以控制开关，且不能推断具体等级。
 
 ```bash
 curl -fsSL https://models.dev/api.json -o models.json
@@ -60,10 +60,10 @@ jq --arg provider 'openai' --arg model '<model-id>' \
 ### 2.4 缓存策略
 
 - 优先读取已有本地缓存；首次无缓存时尝试获取远程目录。
-- 建议在启动或打开模型配置页面时检查是否超过 24 小时，过期则尝试刷新。
+- 供应商或模型首次配置时获取数据，显式刷新时重新获取；不进行定时刷新。
 - 网络失败、响应格式无效时保留最后一次有效缓存；完全没有缓存时仍允许基础模型调用。
 - 验证 JSON 结构后原子替换缓存；正常 Agent Run 不访问 Models.dev。
-- 24 小时是 CodeHarness 的建议默认值，不是外部接口要求。若已有模型缓存机制，直接复用。
+- 保留最后一次有效缓存，V2 不可用时回退 V1。
 
 ## 3. 统一模型能力结构
 

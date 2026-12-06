@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -11,10 +12,22 @@ import aiohttp
 logger = logging.getLogger(__name__)
 
 
+def valid_v2_reasoning(value: Any) -> bool:
+    """Distinguish an explicit capability declaration from malformed V2 data."""
+    if not isinstance(value, dict) or not isinstance(value.get("supported"), bool):
+        return False
+    if "toggle" in value and not isinstance(value["toggle"], bool):
+        return False
+    if "effort" in value and (not isinstance(value["effort"], list) or not all(isinstance(item, str) and item for item in value["effort"])):
+        return False
+    return True
+
+
 class ModelsDevClient:
     """Client for Models.dev API."""
 
     API_URL = "https://models.dev/api.json"
+    V2_URL = "https://models.dev/experimental/v2.0/providers/{provider_id}.json"
     TIMEOUT_SECONDS = 60
 
     def __init__(self, cache_dir: Path) -> None:
@@ -27,7 +40,7 @@ class ModelsDevClient:
         self.cache_dir = cache_dir
         self.cache_file = cache_dir / "models_dev_cache.json"
 
-    async def fetch_capabilities(self) -> dict[str, Any] | None:
+    async def fetch_capabilities(self, url: str | None = None) -> dict[str, Any] | None:
         """
         Fetch model capabilities from Models.dev API.
 
@@ -36,8 +49,8 @@ class ModelsDevClient:
         """
         try:
             timeout = aiohttp.ClientTimeout(total=self.TIMEOUT_SECONDS)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(self.API_URL) as response:
+            async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
+                async with session.get(url or self.API_URL) as response:
                     if response.status != 200:
                         logger.warning(
                             "Models.dev API returned status %d", response.status
@@ -122,6 +135,82 @@ class ModelsDevClient:
         except (OSError, TypeError) as e:
             logger.error("Failed to save Models.dev cache: %s", e)
             return False
+
+    def _v2_cache_file(self, provider_id: str) -> Path:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", provider_id):
+            raise ValueError("Invalid Models.dev provider ID")
+        return self.cache_dir / f"models_dev_v2_{provider_id}.json"
+
+    def load_v2_provider(self, provider_id: str) -> dict[str, Any] | None:
+        try:
+            cache = json.loads(self._v2_cache_file(provider_id).read_text(encoding="utf-8"))
+            data = cache.get("data") if isinstance(cache, dict) else None
+            if isinstance(data, dict) and data.get("id") == provider_id and isinstance(data.get("models"), dict):
+                return cache
+        except (OSError, ValueError, TypeError):
+            pass
+        return None
+
+    async def ensure_models(self, provider_id: str, model_ids: list[str], force_refresh: bool = False) -> bool:
+        """Fetch on a new configured model or explicit refresh; preserve last good cache on failure."""
+        try:
+            path = self._v2_cache_file(provider_id)
+        except ValueError:
+            logger.warning("Invalid Models.dev provider ID")
+            return False
+        cache = self.load_v2_provider(provider_id)
+        checked = cache.get("checked_models", []) if cache else []
+        if not isinstance(checked, list):
+            checked = []
+        if cache and not force_refresh and all(model in checked for model in model_ids):
+            return True
+        fallback_models = cache.get("v1_fallback_models", []) if cache else []
+        if not isinstance(fallback_models, list):
+            fallback_models = []
+        available: list[str] = []
+        data = await self.fetch_capabilities(self.V2_URL.format(provider_id=provider_id))
+        if isinstance(data, dict) and data.get("id") == provider_id and isinstance(data.get("models"), dict):
+            def has_reasoning_record(model_id: str) -> bool:
+                model = data["models"].get(model_id)
+                capabilities = model.get("capabilities") if isinstance(model, dict) else None
+                reasoning = capabilities.get("reasoning") if isinstance(capabilities, dict) else None
+                return valid_v2_reasoning(reasoning)
+
+            available = [model for model in model_ids if has_reasoning_record(model)]
+            try:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                entry = {"timestamp": time.time(), "data": data,
+                         "checked_models": list(dict.fromkeys([*checked, *available])),
+                         "v1_fallback_models": [item for item in fallback_models if item not in available]}
+                temp = path.with_suffix(".tmp")
+                temp.write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
+                temp.replace(path)
+            except OSError as error:
+                logger.warning("Could not save Models.dev V2 cache: %s", error)
+                return False
+            if len(available) == len(model_ids):
+                return True
+        fallback = await self.fetch_capabilities()
+        if isinstance(fallback, dict) and isinstance(fallback.get(provider_id), dict):
+            previous = self.load_cache()
+            merged = dict(previous["data"]) if previous else {}
+            merged[provider_id] = fallback[provider_id]
+            if not self.save_cache(merged):
+                return False
+            latest = self.load_v2_provider(provider_id) or {"timestamp": time.time(), "data": {"id": provider_id, "models": {}}, "checked_models": []}
+            latest["checked_models"] = list(dict.fromkeys([*latest.get("checked_models", []), *model_ids]))
+            fallback_ids = [model for model in model_ids if model not in available]
+            latest["v1_fallback_models"] = list(dict.fromkeys([*latest.get("v1_fallback_models", []), *fallback_ids]))
+            try:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                temp = path.with_suffix(".tmp")
+                temp.write_text(json.dumps(latest, ensure_ascii=False), encoding="utf-8")
+                temp.replace(path)
+            except OSError as error:
+                logger.warning("Could not save Models.dev V1 fallback marker: %s", error)
+                return False
+            return True
+        return False
 
     async def ensure_provider(self, provider_id: str) -> bool:
         """Refresh once when a configured provider has not been seen before."""

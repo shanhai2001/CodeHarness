@@ -436,3 +436,22 @@ async def test_alibaba_declared_effort_options_are_exposed_and_validated(tmp_pat
                 assert invalid.status_code == 400
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_v2_endpoint_reports_supported_default_and_declared_options(tmp_path):
+    import json
+    from codeharness.agent.models_dev_client import ModelsDevClient
+    from codeharness.agent.openai_provider import OpenAIProvider
+    client_cache = ModelsDevClient(tmp_path)
+    client_cache.save_cache({'alibaba-cn': {'models': {'model-a': {'reasoning': True, 'reasoning_options': [{'type': 'toggle'}]}}}})
+    v2 = {'id': 'alibaba-cn', 'models': {'model-a': {'capabilities': {'reasoning': {'supported': True, 'effort': ['low', 'high', 'max'], 'default': {'type': 'effort', 'value': 'high'}}}}}}
+    client_cache._v2_cache_file('alibaba-cn').write_text(json.dumps({'data': v2, 'checked_models': ['model-a']}))
+    config = ModelConfig(provider='alibaba-cn', model='model-a')
+    provider = OpenAIProvider(api_key='test', model='model-a', provider_id='alibaba-cn')
+    with patch.object(server, 'model_provider', provider), patch.object(server, 'app_config', SimpleNamespace(model=config, data_dir=tmp_path)):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url='http://test') as http:
+            info = (await http.get('/api/model-options')).json()['models'][0]
+            assert info['reasoning_supported'] is True
+            assert [item['id'] for item in info['reasoning']['options']] == ['low', 'high', 'max']
+            assert info['reasoning']['default_option'] == 'high'

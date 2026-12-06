@@ -256,3 +256,54 @@ def test_effort_and_toggle_are_combined_without_fabricating_levels(tmp_path):
     registry._capabilities_cache['alibaba-cn']['models']['example']['reasoning_options'][1]['values'].insert(0, 'none')
     options = registry.get_model_info('alibaba-cn', 'example').reasoning.options
     assert [option.id for option in options] == ['none', 'low', 'medium', 'xhigh']
+
+
+def test_v2_has_priority_and_preserves_declared_default(tmp_path):
+    registry = ModelRegistry(tmp_path, supported_controls={'effort', 'toggle'})
+    registry._capabilities_cache = {'p': {'models': {'m': {'reasoning': True, 'reasoning_options': [{'type': 'effort', 'values': ['medium']}]}}}}
+    registry._v2_capabilities = {'p': {'models': {'m': {'capabilities': {'reasoning': {
+        'supported': True, 'toggle': True, 'effort': ['low', 'high', 'max'], 'default': {'type': 'effort', 'value': 'high'}
+    }}}}}}
+    info = registry.get_model_info('p', 'm')
+    assert info.reasoning_supported
+    assert [option.id for option in info.reasoning.options] == ['off', 'low', 'high', 'max']
+    assert info.reasoning.default_option == 'high'
+
+
+def test_v2_support_without_control_does_not_invent_toggle(tmp_path):
+    registry = ModelRegistry(tmp_path, supported_controls={'effort', 'toggle'})
+    registry._v2_capabilities = {'p': {'models': {'m': {'capabilities': {'reasoning': {'supported': True}}}}}}
+    info = registry.get_model_info('p', 'm')
+    assert info.reasoning_supported
+    assert info.reasoning is None
+
+
+def test_missing_v2_model_falls_back_to_v1(tmp_path):
+    registry = ModelRegistry(tmp_path, supported_controls={'effort'})
+    registry._v2_capabilities = {'p': {'models': {}}}
+    registry._capabilities_cache = {'p': {'models': {'m': {'reasoning': True, 'reasoning_options': [{'type': 'effort', 'values': ['low', 'high']}]}}}}
+    info = registry.get_model_info('p', 'm')
+    assert [option.id for option in info.reasoning.options] == ['low', 'high']
+
+
+def test_malformed_v2_effort_falls_back_to_v1(tmp_path):
+    registry = ModelRegistry(tmp_path, supported_controls={'effort'})
+    registry._v2_capabilities = {'p': {'models': {'m': {'capabilities': {'reasoning': {'supported': True, 'effort': 'high'}}}}}}
+    registry._capabilities_cache = {'p': {'models': {'m': {'reasoning': True, 'reasoning_options': [{'type': 'effort', 'values': ['low', 'high']}]}}}}
+    info = registry.get_model_info('p', 'm')
+    assert [option.id for option in info.reasoning.options] == ['low', 'high']
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_uses_v1_on_v2_failure_then_returns_to_v2(tmp_path):
+    from unittest.mock import AsyncMock, patch
+    registry = ModelRegistry(tmp_path, supported_controls={'effort'})
+    v2 = {'id': 'p', 'models': {'m': {'capabilities': {'reasoning': {'supported': True, 'effort': ['high']}}}}}
+    v1 = {'p': {'models': {'m': {'reasoning': True, 'reasoning_options': [{'type': 'effort', 'values': ['low']}]}}}}
+    with patch.object(registry.client, 'fetch_capabilities', new_callable=AsyncMock, side_effect=[v2, None, v1, v2]):
+        assert await registry.load_capabilities(True, 'p', ['m'])
+        assert [x.id for x in registry.get_model_info('p', 'm').reasoning.options] == ['high']
+        assert await registry.load_capabilities(True, 'p', ['m'])
+        assert [x.id for x in registry.get_model_info('p', 'm').reasoning.options] == ['low']
+        assert await registry.load_capabilities(True, 'p', ['m'])
+        assert [x.id for x in registry.get_model_info('p', 'm').reasoning.options] == ['high']

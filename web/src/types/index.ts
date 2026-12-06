@@ -57,7 +57,7 @@ export type AgentMode = 'read-only' | 'workspace-write';
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'none' | 'on' | 'off';
 export interface ModelOptions {
   default_model: string | null;
-  models: { id: string; provider_id: string; display_name: string; reasoning?: { options: { id: ReasoningEffort; label: string }[]; default_option?: ReasoningEffort } }[];
+  models: { id: string; provider_id: string; display_name: string; reasoning_supported?: boolean; reasoning?: { options: { id: ReasoningEffort; label: string }[]; default_option?: ReasoningEffort } }[];
 }
 export interface AgentQuestion {
   tool_call_id: string;

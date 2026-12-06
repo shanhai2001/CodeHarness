@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from codeharness.agent.models_dev_client import ModelsDevClient
+from codeharness.agent.models_dev_client import ModelsDevClient, valid_v2_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,7 @@ class ModelInfo:
     id: str
     display_name: str
     reasoning: ReasoningConfig | None = None
+    reasoning_supported: bool = False
 
 
 class ModelRegistry:
@@ -53,15 +54,26 @@ class ModelRegistry:
         self.client = ModelsDevClient(cache_dir)
         self.supported_controls = {"effort"} if supported_controls is None else supported_controls
         self._capabilities_cache: dict[str, Any] | None = None
+        self._v2_capabilities: dict[str, Any] = {}
+        self._v1_fallback_models: set[str] = set()
 
-    async def load_capabilities(self, force_refresh: bool = False) -> None:
+    async def load_capabilities(self, force_refresh: bool = False, provider_id: str | None = None, model_ids: list[str] | None = None) -> bool:
         """
         Load model capabilities from Models.dev.
 
         Args:
             force_refresh: Force fetch from API
         """
-        self._capabilities_cache = await self.client.get_capabilities(force_refresh)
+        success = True
+        if provider_id and force_refresh:
+            success = await self.client.ensure_models(provider_id, model_ids or [], force_refresh=True)
+        self._capabilities_cache = await self.client.get_capabilities(False if provider_id else force_refresh)
+        if provider_id:
+            cache = self.client.load_v2_provider(provider_id)
+            self._v2_capabilities = {provider_id: cache["data"]} if cache else {}
+            markers = cache.get("v1_fallback_models", []) if cache else []
+            self._v1_fallback_models = set(markers) if isinstance(markers, list) and all(isinstance(item, str) for item in markers) else set()
+        return success
 
     def _parse_reasoning_options(
         self, provider_id: str, model_id: str
@@ -76,11 +88,30 @@ class ModelRegistry:
         Returns:
             ReasoningConfig or None if no options available
         """
-        if self._capabilities_cache is None:
-            return None
+        v2_provider = self._v2_capabilities.get(provider_id, {})
+        v2_model = v2_provider.get("models", {}).get(model_id, {})
+        capability = v2_model.get("capabilities", {}).get("reasoning") if isinstance(v2_model, dict) and isinstance(v2_model.get("capabilities"), dict) else None
+        if model_id not in self._v1_fallback_models and valid_v2_reasoning(capability):
+            if not capability["supported"]:
+                return None
+            entries = []
+            if capability.get("toggle") is True:
+                entries.append({"type": "toggle"})
+            effort = capability.get("effort")
+            if isinstance(effort, list):
+                entries.append({"type": "effort", "values": effort})
+            result = self._parse_entries(entries)
+            default = capability.get("default")
+            if result and isinstance(default, dict):
+                default_value = default.get("value")
+                if default.get("type") == "toggle" and isinstance(default_value, bool):
+                    default_value = "on" if default_value else "off"
+                if isinstance(default_value, str) and any(option.id == default_value for option in result.options):
+                    result.default_option = default_value
+            return result
 
         # Navigate to provider.models.model_id
-        provider_data = self._capabilities_cache.get(provider_id)
+        provider_data = (self._capabilities_cache or {}).get(provider_id)
         if not isinstance(provider_data, dict):
             return None
 
@@ -99,6 +130,9 @@ class ModelRegistry:
         if not has_reasoning or not isinstance(reasoning_options, list):
             return None
 
+        return self._parse_entries(reasoning_options)
+
+    def _parse_entries(self, reasoning_options: list) -> ReasoningConfig | None:
         # Parse reasoning_options array
         all_options: list[ReasoningOption] = []
 
@@ -109,12 +143,7 @@ class ModelRegistry:
             option_type = option_data.get("type")
             if option_type not in self.supported_controls:
                 # Skip unsupported control types
-                logger.debug(
-                    "Skipping unsupported reasoning control type '%s' for %s:%s",
-                    option_type,
-                    provider_id,
-                    model_id,
-                )
+                logger.debug("Skipping unsupported reasoning control type '%s'", option_type)
                 continue
 
             if option_type == "effort":
@@ -174,11 +203,21 @@ class ModelRegistry:
             # Parse from Models.dev
             reasoning = self._parse_reasoning_options(provider_id, model_id)
 
+        v2_model = self._v2_capabilities.get(provider_id, {}).get("models", {}).get(model_id, {})
+        capabilities = v2_model.get("capabilities", {}) if isinstance(v2_model, dict) else {}
+        v2_reasoning = capabilities.get("reasoning") if isinstance(capabilities, dict) else None
+        if model_id not in self._v1_fallback_models and valid_v2_reasoning(v2_reasoning):
+            supported = v2_reasoning["supported"]
+        else:
+            v1_provider = (self._capabilities_cache or {}).get(provider_id, {})
+            v1_model = v1_provider.get("models", {}).get(model_id, {}) if isinstance(v1_provider, dict) else {}
+            supported = bool(v1_model.get("reasoning")) if isinstance(v1_model, dict) else False
         return ModelInfo(
             provider_id=provider_id,
             id=model_id,
             display_name=display_name or model_id,
             reasoning=reasoning,
+            reasoning_supported=supported,
         )
 
     def list_models(
