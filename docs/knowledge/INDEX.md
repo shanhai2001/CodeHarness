@@ -20,6 +20,10 @@
 
 - [长短期记忆实现约束](short-long-term-memory.md) - 压缩边界、工具结果转存、Mem0 staging 与作用域隔离
 
+## 可观测性
+
+- [MLflow 本地可观测性接入](mlflow-observability.md) - 同端口挂载、受管进程、属性白名单、代理绕过和进程组清理
+
 ## 待补充
 
 - Bug 和陷阱

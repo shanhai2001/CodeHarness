@@ -16,6 +16,7 @@ from codeharness.context.token_counter import (
 )
 from codeharness.infrastructure.models import ContextSnapshot
 from codeharness.infrastructure.repositories.memory import ContextSnapshotRepository
+from codeharness.observability import annotate, traced_span
 from codeharness.workspace.tools import ToolDefinition
 
 
@@ -57,6 +58,41 @@ class ContextManager:
         run_id: str,
         force: bool = False,
     ) -> PreparedContext:
+        with traced_span(
+            "context.build",
+            "CHAIN",
+            error_code="CONTEXT_BUILD_FAILED",
+        ) as span:
+            prepared = await self._prepare_impl(
+                messages,
+                tools,
+                session_id=session_id,
+                run_id=run_id,
+                force=force,
+            )
+            annotate(
+                span,
+                **{
+                    "codeharness.context.input_tokens": prepared.plan_before.total_input,
+                    "codeharness.context.input_limit": prepared.plan_before.input_limit,
+                    "codeharness.context.output_tokens": prepared.plan_after.total_input,
+                    "codeharness.context.usage_source": "local_tokenizer",
+                    "codeharness.context.compacted": bool(
+                        prepared.compaction and prepared.compaction.compacted
+                    ),
+                },
+            )
+            return prepared
+
+    async def _prepare_impl(
+        self,
+        messages: list[BaseMessage],
+        tools: list[ToolDefinition],
+        *,
+        session_id: str,
+        run_id: str,
+        force: bool = False,
+    ) -> PreparedContext:
         plan_before = self.budget_planner.plan(
             messages,
             tools,
@@ -69,7 +105,20 @@ class ContextManager:
         compaction: CompactionResult | None = None
         selected = messages
         if needs_compaction:
-            compaction = await self.compactor.compact(messages)
+            with traced_span(
+                "context.compact",
+                "CHAIN",
+                error_code="CONTEXT_COMPACT_FAILED",
+            ) as span:
+                compaction = await self.compactor.compact(messages)
+                annotate(
+                    span,
+                    **{
+                        "codeharness.context.before_tokens": plan_before.total_input,
+                        "codeharness.context.strategy": "rolling_summary",
+                        "codeharness.context.compacted": compaction.compacted,
+                    },
+                )
             if not compaction.compacted:
                 # A non-beneficial summary is not allowed to replace the verified
                 # view. The hard budget check below yields a typed failure.

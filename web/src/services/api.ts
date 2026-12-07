@@ -16,6 +16,7 @@ import type {
   MemorySettings,
   MemorySettingsMutation,
   ModelOptions,
+  ObservabilityStatus,
   ProviderConfiguration,
   ProviderMutation,
   ProviderSettings,
@@ -45,6 +46,10 @@ async function agentRequest<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function getModelOptions() {
   return agentRequest<ModelOptions>(`${API_BASE}/model-options`);
+}
+
+export function getObservabilityStatus() {
+  return agentRequest<ObservabilityStatus>(`${API_BASE}/observability/status`);
 }
 
 export function startAgentRun(workspaceId: string, data: {run_id: string; user_message: string; session_id?: string; permission_mode: AgentMode; model_id?: string; reasoning_effort?: ReasoningEffort | null}) {

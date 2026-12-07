@@ -43,6 +43,12 @@ from codeharness.infrastructure.repositories import (
     SessionRepository,
 )
 from codeharness.mcp import McpClientManager
+from codeharness.observability import (
+    annotate,
+    mark_error,
+    trace_identity,
+    traced_span,
+)
 from codeharness.workspace.builtin_tools import AskUserTool
 from codeharness.workspace.tools import ToolDefinition, ToolRegistry
 
@@ -168,20 +174,48 @@ class AgentServiceV2:
         chunks = [content[index : index + 12000] for index in range(0, len(content), 12000)]
         summaries = []
         for chunk in chunks:
-            response = await self.model_provider.generate(
-                [
-                    ModelMessage(
-                        role="system",
-                        content=(
-                            "Summarize the earlier coding conversation for future context. "
-                            "Preserve decisions, user preferences, changed files, test results, "
-                            "unresolved work, and safety constraints. Do not include secrets."
+            with traced_span(
+                "llm.call",
+                "LLM",
+                error_code="MODEL_FAILED",
+            ) as span:
+                annotate(
+                    span,
+                    **{
+                        "codeharness.provider.id": getattr(
+                            self.model_provider, "provider_id", None
                         ),
-                    ),
-                    ModelMessage(role="user", content=chunk),
-                ],
-                temperature=0,
-            )
+                        "codeharness.model.id": getattr(
+                            self.model_provider, "model", None
+                        ),
+                        "codeharness.model.operation": "summarize",
+                    },
+                )
+                response = await self.model_provider.generate(
+                    [
+                        ModelMessage(
+                            role="system",
+                            content=(
+                                "Summarize the earlier coding conversation for future context. "
+                                "Preserve decisions, user preferences, changed files, test results, "
+                                "unresolved work, and safety constraints. Do not include secrets."
+                            ),
+                        ),
+                        ModelMessage(role="user", content=chunk),
+                    ],
+                    temperature=0,
+                )
+                if response.usage is not None:
+                    annotate(
+                        span,
+                        **{
+                            "mlflow.chat.tokenUsage": {
+                                "input_tokens": response.usage.prompt_tokens,
+                                "output_tokens": response.usage.completion_tokens,
+                                "total_tokens": response.usage.total_tokens,
+                            }
+                        },
+                    )
             if not response.content:
                 raise ValueError("Compaction summary was empty")
             summaries.append(response.content)
@@ -348,6 +382,29 @@ class AgentServiceV2:
     async def execute(
         self, request: RunRequest, max_iterations: int = 50, load_history: bool = False
     ) -> ExecutionResult:
+        """Execute one run inside a root trace without changing business outcomes."""
+        with traced_span("agent.run", "AGENT", error_code="AGENT_FAILED") as span:
+            result = await self._execute_impl(
+                request,
+                max_iterations=max_iterations,
+                load_history=load_history,
+            )
+            annotate(
+                span,
+                **{
+                    "codeharness.outcome": result.status.value,
+                    "codeharness.tokens.total": result.total_tokens,
+                },
+            )
+            if result.status == RunStatus.FAILED:
+                mark_error(span, "AGENT_FAILED")
+            elif result.status == RunStatus.CANCELLED:
+                mark_error(span, "CANCELLED")
+            return result
+
+    async def _execute_impl(
+        self, request: RunRequest, max_iterations: int = 50, load_history: bool = False
+    ) -> ExecutionResult:
         """
         Execute a task using StateGraph.
 
@@ -400,6 +457,8 @@ class AgentServiceV2:
             await self.run_repo.create(run)
             # Durable tool claims use independent transactions and require a committed run.
             await self.run_repo.commit()
+
+        trace_identity(run.id, session.id, request.workspace_id)
 
         # Publish start event
         self.event_bus.publish(
@@ -586,22 +645,41 @@ class AgentServiceV2:
         run = await self.run_repo.get(run_id)
         if not run or run.status != RunStatus.WAITING_USER:
             raise ValueError("Run is not waiting for an answer")
-        config = {"configurable": {"thread_id": run_id}}
-        async with self._open_graph() as graph:
-            snapshot = await graph.aget_state(config)
-            interruptions = [item for task in snapshot.tasks for item in task.interrupts]
-            if len(interruptions) != 1:
-                raise ValueError("Waiting checkpoint is missing or ambiguous")
-            question = interruptions[0].value
-            result = AskUserTool().execute(question, {"user_answer": answer})
-            if result.status != "success":
-                raise ValueError(result.error)
-            if not await self.run_repo.claim_waiting(run_id):
-                raise ValueError("Run was already resumed or cancelled")
-            final_state = await graph.ainvoke(Command(resume=answer), config=config)
-        result = await self._save_graph_result(run_id, final_state)
-        await self.run_repo.commit()
-        return result
+        session = await self.session_repo.get(run.session_id)
+        with traced_span("agent.run", "AGENT", error_code="AGENT_FAILED") as span:
+            trace_identity(
+                run_id,
+                run.session_id,
+                session.workspace_id if session is not None else None,
+            )
+            annotate(span, **{"codeharness.agent.attempt": "resume"})
+            config = {"configurable": {"thread_id": run_id}}
+            async with self._open_graph() as graph:
+                snapshot = await graph.aget_state(config)
+                interruptions = [item for task in snapshot.tasks for item in task.interrupts]
+                if len(interruptions) != 1:
+                    raise ValueError("Waiting checkpoint is missing or ambiguous")
+                question = interruptions[0].value
+                answer_result = AskUserTool().execute(question, {"user_answer": answer})
+                if answer_result.status != "success":
+                    raise ValueError(answer_result.error)
+                if not await self.run_repo.claim_waiting(run_id):
+                    raise ValueError("Run was already resumed or cancelled")
+                final_state = await graph.ainvoke(Command(resume=answer), config=config)
+            result = await self._save_graph_result(run_id, final_state)
+            await self.run_repo.commit()
+            annotate(
+                span,
+                **{
+                    "codeharness.outcome": result.status.value,
+                    "codeharness.tokens.total": result.total_tokens,
+                },
+            )
+            if result.status == RunStatus.FAILED:
+                mark_error(span, "AGENT_FAILED")
+            elif result.status == RunStatus.CANCELLED:
+                mark_error(span, "CANCELLED")
+            return result
 
     async def pending_question(self, run_id: str) -> dict:
         """Read the persisted interrupt without advancing the graph."""
@@ -629,16 +707,38 @@ class AgentServiceV2:
         run = await self.run_repo.get(run_id)
         if not run or run.status != RunStatus.RUNNING:
             raise ValueError("Run has not been claimed for resumption")
-        config = {"configurable": {"thread_id": run_id}}
-        async with self._open_graph() as graph:
-            snapshot = await graph.aget_state(config)
-            interruptions = [item for task in snapshot.tasks for item in task.interrupts]
-            if len(interruptions) != 1:
-                raise ValueError("Waiting checkpoint is missing or ambiguous")
-            result = AskUserTool().execute(interruptions[0].value, {"user_answer": answer})
-            if result.status != "success":
-                raise ValueError(result.error)
-            final_state = await graph.ainvoke(Command(resume=answer), config=config)
-        result = await self._save_graph_result(run_id, final_state)
-        await self.run_repo.commit()
-        return result
+        session = await self.session_repo.get(run.session_id)
+        with traced_span("agent.run", "AGENT", error_code="AGENT_FAILED") as span:
+            trace_identity(
+                run_id,
+                run.session_id,
+                session.workspace_id if session is not None else None,
+            )
+            annotate(span, **{"codeharness.agent.attempt": "resume"})
+            config = {"configurable": {"thread_id": run_id}}
+            async with self._open_graph() as graph:
+                snapshot = await graph.aget_state(config)
+                interruptions = [item for task in snapshot.tasks for item in task.interrupts]
+                if len(interruptions) != 1:
+                    raise ValueError("Waiting checkpoint is missing or ambiguous")
+                answer_result = AskUserTool().execute(
+                    interruptions[0].value,
+                    {"user_answer": answer},
+                )
+                if answer_result.status != "success":
+                    raise ValueError(answer_result.error)
+                final_state = await graph.ainvoke(Command(resume=answer), config=config)
+            result = await self._save_graph_result(run_id, final_state)
+            await self.run_repo.commit()
+            annotate(
+                span,
+                **{
+                    "codeharness.outcome": result.status.value,
+                    "codeharness.tokens.total": result.total_tokens,
+                },
+            )
+            if result.status == RunStatus.FAILED:
+                mark_error(span, "AGENT_FAILED")
+            elif result.status == RunStatus.CANCELLED:
+                mark_error(span, "CANCELLED")
+            return result

@@ -205,6 +205,43 @@ async def test_stream_response_assembles_tool_calls():
 
 
 @pytest.mark.asyncio
+async def test_stream_response_preserves_final_usage_when_provider_returns_it():
+    from types import SimpleNamespace as N
+    from unittest.mock import AsyncMock
+    from codeharness.agent.model import ModelResponse
+    from codeharness.agent.openai_provider import OpenAIProvider
+
+    async def stream():
+        yield N(
+            choices=[N(finish_reason=None, delta=N(content="Hello", tool_calls=[]))],
+            usage=None,
+        )
+        yield N(
+            choices=[],
+            usage=N(prompt_tokens=12, completion_tokens=4, total_tokens=16),
+        )
+        yield N(
+            choices=[N(finish_reason="stop", delta=N(content=None, tool_calls=[]))],
+            usage=None,
+        )
+
+    provider = OpenAIProvider(api_key="test")
+    provider.client.chat.completions.create = AsyncMock(return_value=stream())
+    events = [
+        event
+        async for event in provider.stream_response(
+            [ModelMessage(role="user", content="hi")]
+        )
+    ]
+    response = events[-1]
+    assert isinstance(response, ModelResponse)
+    assert response.usage is not None
+    assert response.usage.prompt_tokens == 12
+    assert response.usage.completion_tokens == 4
+    assert response.usage.total_tokens == 16
+
+
+@pytest.mark.asyncio
 async def test_stream_response_rejects_interrupted_tool_call():
     from types import SimpleNamespace as N
     from unittest.mock import AsyncMock

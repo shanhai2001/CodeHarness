@@ -22,6 +22,7 @@ from codeharness.context.memory import MemoryService
 from codeharness.context.offloading import ReadToolResultTool, ToolResultStore
 from codeharness.context.runtime import MemoryConfigurationError, build_memory_runtime
 from codeharness.hooks import HookRegistry
+from codeharness.infrastructure.config import CodeHarnessConfig
 from codeharness.infrastructure.credentials import LocalCredentialStore
 from codeharness.infrastructure.database import Database
 from codeharness.infrastructure.models import (
@@ -49,6 +50,7 @@ from codeharness.infrastructure.repositories.durable_tool_execution import (
     DurableToolExecutionRepository,
 )
 from codeharness.mcp import McpClientManager, McpServerConfig, McpTransportType
+from codeharness.observability import lifecycle as observability_lifecycle
 from codeharness.workspace.builtin_tools import AskUserTool, create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
 from codeharness.workspace.tools import ToolRegistry
@@ -252,6 +254,11 @@ async def open_cli_runtime(
     data_dir.mkdir(parents=True, exist_ok=True)
     database = Database(data_dir / "app.db")
     await database.initialize()
+    await asyncio.to_thread(
+        observability_lifecycle.start,
+        CodeHarnessConfig().observability,
+        data_dir,
+    )
     mcp_manager: McpClientManager | None = None
     memory_worker: MemoryExtractionWorker | None = None
     memory_task: asyncio.Task | None = None
@@ -383,5 +390,6 @@ async def open_cli_runtime(
                 await memory_task
         if mcp_manager is not None:
             await mcp_manager.disconnect_all()
+        await asyncio.to_thread(observability_lifecycle.stop)
         await close_mem0_adapters()
         await database.close()

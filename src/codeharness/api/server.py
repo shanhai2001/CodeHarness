@@ -16,6 +16,7 @@ from codeharness.agent.model import ModelMessage, ModelProvider
 from codeharness.agent.provider_service import create_runtime_provider
 from codeharness.context.extraction import MemoryExtractionWorker
 from codeharness.context.mem0_adapter import close_mem0_adapters
+from codeharness.infrastructure.config import CodeHarnessConfig
 from codeharness.infrastructure.credentials import LocalCredentialStore
 from codeharness.infrastructure.database import Database
 from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session, Workspace
@@ -27,6 +28,7 @@ from codeharness.infrastructure.repositories import (
     WorkspaceRepository,
 )
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
+from codeharness.observability import lifecycle as observability_lifecycle
 from codeharness.workspace.filesystem import FileSystem
 
 logger = logging.getLogger(__name__)
@@ -163,6 +165,17 @@ async def lifespan(app: FastAPI):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     database = Database(db_path)
     await database.initialize()
+    observability_config = CodeHarnessConfig().observability
+    observability_lifecycle.mount_embedded(
+        app,
+        observability_config,
+        configured_data_dir(),
+    )
+    await asyncio.to_thread(
+        observability_lifecycle.start,
+        observability_config,
+        configured_data_dir(),
+    )
     # Web model execution is configured exclusively from model_providers and
     # configured_models. Environment-backed model settings are intentionally ignored.
     model_provider = None
@@ -182,6 +195,7 @@ async def lifespan(app: FastAPI):
             with suppress(asyncio.CancelledError):
                 await memory_worker_task
         memory_worker_task = None
+        await asyncio.to_thread(observability_lifecycle.stop)
         await close_mem0_adapters()
         await database.close()
         database = None
@@ -202,6 +216,8 @@ from codeharness.api.settings import make_settings_router
 app.include_router(make_settings_router(lambda: database, configured_data_dir))
 from codeharness.api.memory import make_memory_router
 app.include_router(make_memory_router(lambda: database, configured_data_dir))
+from codeharness.api.observability import make_observability_router
+app.include_router(make_observability_router())
 
 
 # Workspace endpoints

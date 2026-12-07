@@ -240,6 +240,15 @@ export interface MemoryMetrics {
   };
 }
 
+export interface ObservabilityStatus {
+  enabled: boolean;
+  mode: 'embedded' | 'managed' | 'off';
+  status: 'off' | 'starting' | 'ready' | 'degraded' | 'stopped';
+  url: string | null;
+  experiment_name: string;
+  detail: string | null;
+}
+
 export interface CreateWorkspaceRequest {
   name: string;
   root_path: string;

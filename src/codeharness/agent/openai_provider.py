@@ -187,8 +187,16 @@ class OpenAIProvider:
         text_parts: list[str] = []
         calls: dict[int, dict] = {}
         finish_reason = None
+        usage = None
         try:
             async for chunk in stream:
+                stream_usage = getattr(chunk, "usage", None)
+                if stream_usage is not None:
+                    usage = ModelUsage(
+                        prompt_tokens=stream_usage.prompt_tokens,
+                        completion_tokens=stream_usage.completion_tokens,
+                        total_tokens=stream_usage.total_tokens,
+                    )
                 if not chunk.choices:
                     continue
                 choice = chunk.choices[0]
@@ -224,8 +232,12 @@ class OpenAIProvider:
                 raise ValueError("Model stream returned invalid tool arguments") from error
             if not isinstance(arguments, dict):
                 raise ValueError("Model stream tool arguments must be an object")
-        yield ModelResponse(content="".join(text_parts) or None, tool_calls=[calls[i] for i in sorted(calls)] or None,
-                            usage=None, finish_reason=finish_reason)
+        yield ModelResponse(
+            content="".join(text_parts) or None,
+            tool_calls=[calls[i] for i in sorted(calls)] or None,
+            usage=usage,
+            finish_reason=finish_reason,
+        )
 
     def _convert_message(self, msg: ModelMessage) -> dict:
         """Convert ModelMessage to OpenAI format."""

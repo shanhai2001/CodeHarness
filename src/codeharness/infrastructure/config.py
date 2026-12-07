@@ -186,6 +186,53 @@ class LoggingConfig(BaseSettings):
     file: Path | None = Field(default=None, description="Log file path (None for console only)")
 
 
+class ObservabilityConfig(BaseModel):
+    """MLflow tracing configuration.
+
+    The monitoring stack is optional. When disabled or misconfigured, CodeHarness
+    continues without tracing and without attempting to connect to an unknown
+    local service.
+    """
+
+    enabled: bool = Field(default=False, description="Enable MLflow tracing")
+    mode: Literal["embedded", "managed", "off"] = Field(
+        default="embedded",
+        description="embedded: same app, managed: owned subprocess, off: disabled",
+    )
+    host: str = Field(default="127.0.0.1", description="Loopback host for managed MLflow")
+    port: int = Field(default=5000, ge=1, le=65535)
+    experiment_name: str = Field(default="CodeHarness", min_length=1, max_length=200)
+    capture_content: bool = Field(
+        default=False,
+        description="Reserved; content capture is intentionally unsupported",
+    )
+    retention_days: int = Field(default=30, ge=1, le=3650)
+    startup_timeout_seconds: int = Field(default=15, ge=1, le=120)
+
+    @field_validator("host")
+    @classmethod
+    def require_loopback(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("MLflow host must be a loopback address")
+        return normalized
+
+    @field_validator("experiment_name")
+    @classmethod
+    def valid_experiment_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized or "\n" in normalized or "\r" in normalized:
+            raise ValueError("MLflow experiment name must be a single non-empty line")
+        return normalized
+
+    @field_validator("capture_content")
+    @classmethod
+    def reject_content_capture(cls, value: bool) -> bool:
+        if value:
+            raise ValueError("MLflow content capture is not supported")
+        return value
+
+
 class CodeHarnessConfig(BaseSettings):
     """Main CodeHarness configuration."""
 
@@ -204,6 +251,7 @@ class CodeHarnessConfig(BaseSettings):
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
 
     # Global settings
     data_dir: Path = Field(

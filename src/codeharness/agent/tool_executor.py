@@ -18,6 +18,7 @@ from codeharness.infrastructure.repositories.durable_tool_execution import (
     DurableToolExecutionRepository,
 )
 from codeharness.infrastructure.repositories.tool_execution import ToolExecutionRepository
+from codeharness.observability import annotate, mark_error, traced_span
 from codeharness.workspace.tools import ToolCall, ToolDefinition, ToolRegistry, ToolResult
 
 
@@ -264,9 +265,12 @@ class ToolExecutor:
 
             # Execute tool
             try:
-                result = tool.execute(arguments, context)
-                if inspect.isawaitable(result):
-                    result = await result
+                result = await self._execute_traced_tool(
+                    tool_call,
+                    tool,
+                    arguments,
+                    context,
+                )
 
                 # Record completion in independent transaction
                 commit_success = await self.durable_tool_execution_repo.record_completion(
@@ -380,9 +384,12 @@ class ToolExecutor:
 
         # Execute tool
         try:
-            result = tool.execute(arguments, context)
-            if inspect.isawaitable(result):
-                result = await result
+            result = await self._execute_traced_tool(
+                tool_call,
+                tool,
+                arguments,
+                context,
+            )
 
             if self.tool_execution_repo and execution_id:
                 await self.tool_execution_repo.complete(
@@ -406,6 +413,42 @@ class ToolExecutor:
                 )
 
             return ToolResult(status="error", error=error_msg)
+
+    async def _execute_traced_tool(
+        self,
+        tool_call: ToolCall,
+        tool: Any,
+        arguments: dict[str, Any],
+        context: dict[str, Any],
+    ) -> ToolResult:
+        """Run the actual tool once inside a metadata-only trace span."""
+        with traced_span(
+            f"tool.{tool.name}",
+            "TOOL",
+            error_code="TOOL_FAILED",
+        ) as span:
+            annotate(
+                span,
+                **{
+                    "codeharness.tool.name": tool.name,
+                    "codeharness.tool.call_id": tool_call.id,
+                },
+            )
+            result = tool.execute(arguments, context)
+            if inspect.isawaitable(result):
+                result = await result
+            annotate(
+                span,
+                **{
+                    "codeharness.tool.outcome": result.status,
+                    "codeharness.tool.output_bytes": len(
+                        str(result.content or "").encode("utf-8")
+                    ),
+                },
+            )
+            if result.status != "success":
+                mark_error(span, "TOOL_FAILED")
+            return result
 
     def _compute_hash(self, arguments: dict[str, Any]) -> str:
         """Compute hash of arguments for deduplication."""

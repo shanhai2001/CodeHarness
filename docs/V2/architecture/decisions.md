@@ -388,3 +388,28 @@ Web 服务只从上述两张表解析模型：设置页、`/api/model-options`�
 该组合满足单应用进程、无需外部服务和可离线保存的需求，同时避免让 Mem0 替代会话管理或上下文压缩。SQLite 与 Qdrant 没有共同事务，因此写入顺序采用候选落库、向量验证、状态更新，并在无法确认后端结果时保留可重试状态。Qdrant Local 同一路径暂不支持多个应用 worker 并发实例；服务必须保持单进程。
 
 Embedding 模型或维度变化会使用新 collection，避免不同向量空间混用。首期没有加入会话树、复杂反思、知识图谱、跨用户共享记忆或公开 Benchmark 性能结论。
+
+---
+
+## ADR-019: MLflow 作为唯一 Agent 可观测性平台
+
+**日期**: 2026-12-07
+**状态**: 已实现
+
+### 决策
+
+CodeHarness 使用 MLflow 3.18.0 的 Tracing SDK、SQLite、Overview、Traces 和 Span 详情作为唯一主要可观测性平台，不自研监控数据库、Exporter、指标图表或链路查看器，也不并行引入 Langfuse、OpenInference、Prometheus、Grafana 或 Jaeger。
+
+监控默认关闭。启用后默认使用 `embedded`：将固定版本 MLflow 的 FastAPI 应用挂在 CodeHarness 同一 HTTP 服务的 `/observability/`，复用原始 SQLite UI，不额外监听端口。`managed` 仅作为兼容模式，由 CodeHarness 启动并拥有一个只绑定 loopback 的 MLflow 子进程；`off` 不启动服务、不初始化 SDK、不生成 Trace。
+
+只在已有公共执行边界埋点：Agent 执行与恢复、模型请求、统一工具执行器、上下文构建/压缩、记忆检索/写入和 Embedding 探测。SDK 初始化和写入 fail-open，监控故障不改变业务结果、任务恢复或权限判定。默认不启用 autolog，不采集 Prompt、源码、工具参数、工具结果、异常消息或凭证，属性写入采用精确白名单。
+
+### 理由
+
+MLflow 复用原生 Trace 树、Dashboard 和 SQLite，能减少自研监控基础设施；单端口 `embedded` 满足“一个启动命令、一个 HTTP 服务”的本地使用目标。固定版本后，已通过实际页面、健康检查、Trace 写入、原有 API/SSE 和关闭流程验证。
+
+### 限制与约束
+
+embedded 依赖 MLflow 3.18.0 的私有 FastAPI 工厂和静态前缀环境变量，不是稳定的公开嵌入 API。升级前必须重新验证路由、静态文件、数据库、生命周期和安全边界；如不兼容，应关闭监控或经用户确认改用 managed，不能自动连接未知服务。
+
+监控页面只接受 loopback 客户端。远程使用应通过 SSH 转发或未来的鉴权代理；不能因为同端口就视为已具备多用户认证隔离。保留期目前只保存配置，尚未实现定期删除。managed 暂不自动重启或无限重试。审批等待、SubAgent 和 Mem0 内部 Embedding 请求仍是后续埋点；审批事实仍以 Runtime 持久状态为准。

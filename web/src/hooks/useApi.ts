@@ -161,3 +161,12 @@ export function useHealth() {
     refetchInterval: 30000, // Check every 30 seconds
   });
 }
+
+export function useObservabilityStatus() {
+  return useQuery({
+    queryKey: ['observability-status'],
+    queryFn: api.getObservabilityStatus,
+    refetchInterval: 30000,
+    retry: false,
+  });
+}

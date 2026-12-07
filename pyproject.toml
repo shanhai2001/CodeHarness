@@ -51,6 +51,9 @@ dependencies = [
     # Long-term memory (embedded Qdrant, no external service)
     "mem0ai==2.2.1",
     "qdrant-client>=1.12,<2",
+
+    # Local observability (MLflow SQLite + native Trace UI)
+    "mlflow[genai]==3.18.0",
 ]
 
 [project.optional-dependencies]
