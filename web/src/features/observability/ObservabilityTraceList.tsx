@@ -7,7 +7,12 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { useObservabilityTraces } from '../../hooks/useApi';
+import {
+  useObservabilityTraces,
+  useRecentSessions,
+  useSessions,
+  useWorkspaces,
+} from '../../hooks/useApi';
 import type { ObservabilityRange } from '../../types';
 import {
   formatDateTime,
@@ -19,18 +24,22 @@ import {
 import TraceStatusBadge from './TraceStatusBadge';
 
 type Filters = {
+  workspace_id: string;
   status: '' | 'ok' | 'error' | 'cancelled' | 'in_progress';
   model: string;
   session_id: string;
   run_id: string;
 };
 
-const EMPTY_FILTERS: Filters = {
-  status: '',
-  model: '',
-  session_id: '',
-  run_id: '',
-};
+function initialFilters(workspaceId?: string): Filters {
+  return {
+    workspace_id: workspaceId || '',
+    status: '',
+    model: '',
+    session_id: '',
+    run_id: '',
+  };
+}
 
 export default function ObservabilityTraceList({
   range,
@@ -43,12 +52,25 @@ export default function ObservabilityTraceList({
   enabled: boolean;
   onOpenTrace: (traceId: string) => void;
 }) {
-  const [draft, setDraft] = useState<Filters>(EMPTY_FILTERS);
-  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+  const [draft, setDraft] = useState<Filters>(() => initialFilters(workspaceId));
+  const [filters, setFilters] = useState<Filters>(() => initialFilters(workspaceId));
+  const { data: workspaces = [] } = useWorkspaces();
+  const workspaceSessionsQuery = useSessions(draft.workspace_id, 100);
+  const recentSessionsQuery = useRecentSessions(100, !draft.workspace_id);
+  const sessions = draft.workspace_id
+    ? workspaceSessionsQuery.data || []
+    : recentSessionsQuery.data || [];
+  const sessionsLoading = draft.workspace_id
+    ? workspaceSessionsQuery.isLoading
+    : recentSessionsQuery.isLoading;
+  const sessionsError = draft.workspace_id
+    ? workspaceSessionsQuery.isError
+    : recentSessionsQuery.isError;
+  const workspaceNames = new Map(workspaces.map((workspace) => [workspace.id, workspace.name]));
   const query = useObservabilityTraces(
     {
       range,
-      workspace_id: workspaceId,
+      workspace_id: filters.workspace_id || undefined,
       status: filters.status || undefined,
       model: filters.model.trim() || undefined,
       session_id: filters.session_id.trim() || undefined,
@@ -60,8 +82,15 @@ export default function ObservabilityTraceList({
   const items = query.data?.pages.flatMap((page) => page.items) || [];
   const error = query.error instanceof Error ? query.error.message : null;
   const hasFilters = Boolean(
-    filters.status || filters.model || filters.session_id || filters.run_id,
+    filters.workspace_id !== (workspaceId || '')
+      || filters.status
+      || filters.model
+      || filters.session_id
+      || filters.run_id,
   );
+  const appliedWorkspaceName = filters.workspace_id
+    ? workspaceNames.get(filters.workspace_id) || '已选择'
+    : '';
 
   const apply = (event?: FormEvent) => {
     event?.preventDefault();
@@ -69,8 +98,8 @@ export default function ObservabilityTraceList({
   };
 
   const reset = () => {
-    setDraft(EMPTY_FILTERS);
-    setFilters(EMPTY_FILTERS);
+    setDraft(initialFilters(workspaceId));
+    setFilters(initialFilters(workspaceId));
   };
 
   return (
@@ -80,6 +109,26 @@ export default function ObservabilityTraceList({
         className="rounded-2xl border border-[#e8e8e8] bg-white p-3"
       >
         <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-[180px] flex-1">
+            <span className="mb-1.5 block text-[11px] font-medium text-[#777]">工作空间</span>
+            <select
+              value={draft.workspace_id}
+              onChange={(event) => setDraft((current) => ({
+                ...current,
+                workspace_id: event.target.value,
+                session_id: '',
+              }))}
+              aria-label="工作空间"
+              className="h-9 w-full rounded-xl border border-[#dededb] bg-white px-3 text-xs text-[#333] outline-none transition focus:border-[#8b8b88] focus:ring-2 focus:ring-[#dcdcd8]"
+            >
+              <option value="">全部工作空间</option>
+              {workspaces.map((workspace) => (
+                <option key={workspace.id} value={workspace.id}>
+                  {workspace.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="min-w-[150px] flex-1">
             <span className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[#777]">
               <Filter size={12} />
@@ -112,17 +161,37 @@ export default function ObservabilityTraceList({
               className="h-9 w-full rounded-xl border border-[#dededb] bg-white px-3 text-xs text-[#333] outline-none transition placeholder:text-[#aaa] focus:border-[#8b8b88] focus:ring-2 focus:ring-[#dcdcd8]"
             />
           </label>
-          <label className="min-w-[210px] flex-[1.3]">
-            <span className="mb-1.5 block text-[11px] font-medium text-[#777]">会话 ID</span>
-            <input
+          <label className="min-w-[250px] flex-[1.5]">
+            <span className="mb-1.5 block text-[11px] font-medium text-[#777]">会话</span>
+            <select
               value={draft.session_id}
               onChange={(event) => setDraft((current) => ({
                 ...current,
                 session_id: event.target.value,
               }))}
-              placeholder="粘贴完整会话 ID"
+              aria-label="会话"
+              disabled={sessionsLoading}
               className="h-9 w-full rounded-xl border border-[#dededb] bg-white px-3 text-xs text-[#333] outline-none transition placeholder:text-[#aaa] focus:border-[#8b8b88] focus:ring-2 focus:ring-[#dcdcd8]"
-            />
+            >
+              <option value="">
+                {sessionsLoading ? '正在加载会话…' : '全部会话'}
+              </option>
+              {sessionsError && (
+                <option value="__error" disabled>会话列表加载失败</option>
+              )}
+              {sessions.map((session) => {
+                const workspaceName = workspaceNames.get(session.workspace_id || '');
+                const title = session.title || '未命名会话';
+                const label = draft.workspace_id || !workspaceName
+                  ? `${title} · ${shortId(session.id)}`
+                  : `${workspaceName} · ${title} · ${shortId(session.id)}`;
+                return (
+                  <option key={session.id} value={session.id}>
+                    {label}
+                  </option>
+                );
+              })}
+            </select>
           </label>
           <label className="min-w-[210px] flex-[1.3]">
             <span className="mb-1.5 block text-[11px] font-medium text-[#777]">运行 ID</span>
@@ -165,7 +234,12 @@ export default function ObservabilityTraceList({
           </button>
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-3 pl-0.5 text-[10px] text-[#999]">
-          <span>{workspaceId ? '仅显示当前工作空间' : '显示全部工作空间'}</span>
+          <span>
+            {filters.workspace_id
+              ? `工作空间：${appliedWorkspaceName || '已选择'}`
+              : '显示全部工作空间'}
+          </span>
+          {filters.session_id && <span>已按会话筛选</span>}
           {hasFilters && <span>已应用筛选条件</span>}
         </div>
       </form>

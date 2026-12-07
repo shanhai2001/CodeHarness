@@ -350,8 +350,9 @@ export async function getSessions(workspaceId: string, limit = 10): Promise<Sess
   return response.json();
 }
 
-export async function getRecentSessions(): Promise<Session[]> {
-  const response = await fetch(`${API_BASE}/sessions/recent`);
+export async function getRecentSessions(limit?: number): Promise<Session[]> {
+  const params = limit ? `?limit=${limit}` : '';
+  const response = await fetch(`${API_BASE}/sessions/recent${params}`);
   if (!response.ok) throw new Error('无法加载最近会话');
   return response.json();
 }

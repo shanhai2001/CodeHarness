@@ -71,8 +71,12 @@ export function useSessions(workspaceId: string, limit = 10) {
   });
 }
 
-export function useRecentSessions() {
-  return useQuery({ queryKey: ['recent-sessions'], queryFn: api.getRecentSessions });
+export function useRecentSessions(limit?: number, enabled = true) {
+  return useQuery({
+    queryKey: limit ? ['recent-sessions', limit] : ['recent-sessions'],
+    queryFn: () => api.getRecentSessions(limit),
+    enabled,
+  });
 }
 
 export function useArchivedSessions(enabled: boolean) {
