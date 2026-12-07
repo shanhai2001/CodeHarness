@@ -269,6 +269,19 @@ export async function getWorkspace(id: string): Promise<Workspace> {
   return response.json();
 }
 
+export async function getArchivedWorkspaces(): Promise<Workspace[]> {
+  const response = await fetch(`${API_BASE}/workspaces/archived`);
+  if (!response.ok) throw new Error('无法加载已归档工作空间');
+  return response.json();
+}
+
+export async function setWorkspaceArchive(workspaceId: string, archived: boolean): Promise<void> {
+  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/archive`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived }),
+  });
+  if (!response.ok) throw new Error('无法更新工作空间归档状态');
+}
+
 export async function createWorkspace(data: CreateWorkspaceRequest): Promise<Workspace> {
   const response = await fetch(`${API_BASE}/workspaces`, {
     method: 'POST',

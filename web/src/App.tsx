@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Menu, X, PanelLeftClose, Home, Folder, Search, Share2, MoreHorizontal, Settings } from 'lucide-react';
+import { Archive, Menu, X, PanelLeftClose, Home, Folder, Search, Share2, MoreHorizontal, Settings } from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
 import { useAppStore } from './store';
 import WorkspaceSelector from './components/WorkspaceSelector';
@@ -14,6 +14,7 @@ function AppContent() {
   const { isSidebarOpen, toggleSidebar, error, setError, currentWorkspace, currentSession, setCurrentWorkspace, setCurrentSession, clearMessages, messages } = useAppStore();
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [archiveMode, setArchiveMode] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [copyStatus, setCopyStatus] = useState<'success' | 'error' | null>(null);
@@ -67,6 +68,7 @@ function AppContent() {
     setCurrentWorkspace(null);
     setCurrentSession(null);
     clearMessages();
+    setArchiveMode(false);
     if (!isSidebarOpen) toggleSidebar();
     setMenuOpen(false);
   };
@@ -89,11 +91,19 @@ function AppContent() {
     });
   };
 
+  const toggleArchiveMode = () => {
+    if (!archiveMode && !isSidebarOpen) toggleSidebar();
+    setArchiveMode((open) => !open);
+  };
+
   return (
     <div className="relative flex h-screen bg-[#fcfcfc] text-[#171717]">
       <div className="hidden sm:flex w-[52px] shrink-0 flex-col items-center justify-between border-r border-[#ececec] py-3 bg-[#f9f9f9]">
         <div className="flex flex-col items-center gap-3">
-          <button onClick={() => { setCurrentWorkspace(null); setCurrentSession(null); clearMessages(); if (!isSidebarOpen) toggleSidebar(); }} aria-label="新聊天" title="新聊天" className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#eaeaea] text-[#171717] transition-colors"><Home size={19} fill="currentColor" /></button>
+          <button onClick={() => { setCurrentWorkspace(null); setCurrentSession(null); clearMessages(); setArchiveMode(false); if (!isSidebarOpen) toggleSidebar(); }} aria-label="新聊天" title="新聊天" className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#eaeaea] text-[#171717] transition-colors"><Home size={19} fill="currentColor" /></button>
+          <button onClick={toggleArchiveMode} aria-label={archiveMode ? '退出归档' : '查看归档'} title={archiveMode ? '退出归档' : '归档'} aria-pressed={archiveMode} className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777] ${archiveMode ? 'bg-[#e4e4e4] text-[#171717]' : 'text-[#666] hover:bg-[#ececec] hover:text-[#171717]'}`}>
+            <Archive size={18} />
+          </button>
         </div>
         <div className="flex flex-col items-center gap-2">
           <button ref={settingsButtonRef} onClick={(event) => openSettings(event.currentTarget)} aria-label="设置" title="设置" aria-haspopup="dialog" aria-expanded={settingsOpen} className="flex h-9 w-9 items-center justify-center rounded-xl text-[#666] transition-colors hover:bg-[#ececec] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]">
@@ -120,7 +130,7 @@ function AppContent() {
             </div>
           </div>
           <div className="flex-1 overflow-y-auto">
-            <WorkspaceSelector />
+            <WorkspaceSelector archiveMode={archiveMode} onExitArchive={() => setArchiveMode(false)} />
           </div>
         </div>
       </div>

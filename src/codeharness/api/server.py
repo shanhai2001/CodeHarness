@@ -1,15 +1,16 @@
 """FastAPI service for CodeHarness."""
 import asyncio
+import logging
+import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
-import uuid
-import logging
+from typing import Annotated
 
+import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
-import uvicorn
 
 from codeharness.agent.model import ModelMessage, ModelProvider
 from codeharness.agent.provider_service import create_runtime_provider
@@ -17,7 +18,7 @@ from codeharness.context.extraction import MemoryExtractionWorker
 from codeharness.context.mem0_adapter import close_mem0_adapters
 from codeharness.infrastructure.credentials import LocalCredentialStore
 from codeharness.infrastructure.database import Database
-from codeharness.infrastructure.models import PermissionMode, RunStatus, Session, Run, Workspace
+from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session, Workspace
 from codeharness.infrastructure.repositories import (
     ModelConfigurationRepository,
     ProviderRepository,
@@ -86,6 +87,10 @@ class RenameSessionRequest(BaseModel):
 
 
 class ArchiveSessionRequest(BaseModel):
+    archived: bool
+
+
+class ArchiveWorkspaceRequest(BaseModel):
     archived: bool
 
 
@@ -275,6 +280,27 @@ async def list_workspaces():
         ]
 
 
+@app.get("/api/workspaces/archived", response_model=list[WorkspaceResponse])
+async def archived_workspaces():
+    """List archived workspaces."""
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+
+    async with database.get_session() as db_session:
+        workspaces = await WorkspaceRepository(db_session).list(include_archived=True)
+        return [
+            WorkspaceResponse(
+                id=w.id,
+                name=w.name,
+                root_path=w.root_path,
+                permission_mode=w.permission_mode.value,
+                created_at=w.created_at,
+            )
+            for w in workspaces
+            if w.archived_at is not None
+        ]
+
+
 @app.get("/api/workspaces/{workspace_id}", response_model=WorkspaceResponse)
 async def get_workspace(workspace_id: str):
     """Get workspace by ID."""
@@ -295,6 +321,17 @@ async def get_workspace(workspace_id: str):
             permission_mode=workspace.permission_mode.value,
             created_at=workspace.created_at,
         )
+
+
+@app.patch("/api/workspaces/{workspace_id}/archive", status_code=204)
+async def set_workspace_archive(workspace_id: str, request: ArchiveWorkspaceRequest):
+    """Archive or restore a workspace without deleting its files or history."""
+    if not database:
+        raise HTTPException(status_code=500, detail="Database not initialized")
+    async with database.get_session() as db_session:
+        if not await WorkspaceRepository(db_session).set_archived(workspace_id, request.archived):
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        await db_session.commit()
 
 
 # Session endpoints
@@ -319,11 +356,11 @@ async def set_session_archive(workspace_id: str, session_id: str, request: Archi
         await db_session.commit()
 
 @app.get("/api/sessions/recent", response_model=list[SessionResponse])
-async def recent_sessions():
+async def recent_sessions(limit: Annotated[int | None, Query(ge=1)] = None):
     if not database:
         raise HTTPException(status_code=500, detail="Database not initialized")
     async with database.get_session() as db_session:
-        sessions = await SessionRepository(db_session).list_recent()
+        sessions = await SessionRepository(db_session).list_recent(limit=limit)
         return [SessionResponse(id=item.id, workspace_id=item.workspace_id, title=item.title, created_at=item.created_at) for item in sessions]
 
 @app.patch("/api/workspaces/{workspace_id}/sessions/{session_id}", response_model=SessionResponse)

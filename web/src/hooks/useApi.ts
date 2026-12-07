@@ -18,6 +18,14 @@ export function useWorkspace(id: string) {
   });
 }
 
+export function useArchivedWorkspaces(enabled: boolean) {
+  return useQuery({
+    queryKey: ['archived-workspaces'],
+    queryFn: api.getArchivedWorkspaces,
+    enabled,
+  });
+}
+
 export function useCreateWorkspace() {
   const queryClient = useQueryClient();
 
@@ -25,6 +33,21 @@ export function useCreateWorkspace() {
     mutationFn: (data: CreateWorkspaceRequest) => api.createWorkspace(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+    },
+  });
+}
+
+export function useSetWorkspaceArchive() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ workspaceId, archived }: { workspaceId: string; archived: boolean }) => api.setWorkspaceArchive(workspaceId, archived),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+      queryClient.invalidateQueries({ queryKey: ['archived-workspaces'] });
+      queryClient.invalidateQueries({ queryKey: ['sessions'] });
+      queryClient.invalidateQueries({ queryKey: ['recent-sessions'] });
+      queryClient.invalidateQueries({ queryKey: ['archived-sessions'] });
+      queryClient.invalidateQueries({ queryKey: ['session-search'] });
     },
   });
 }
@@ -50,7 +73,8 @@ export function useSetSessionArchive() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ workspaceId, sessionId, archived }: { workspaceId: string; sessionId: string; archived: boolean }) => api.setSessionArchive(workspaceId, sessionId, archived),
-    onSuccess: () => {
+    onSuccess: (_data, { workspaceId }) => {
+      queryClient.invalidateQueries({ queryKey: ['sessions', workspaceId] });
       queryClient.invalidateQueries({ queryKey: ['recent-sessions'] });
       queryClient.invalidateQueries({ queryKey: ['archived-sessions'] });
       queryClient.invalidateQueries({ queryKey: ['session-search'] });

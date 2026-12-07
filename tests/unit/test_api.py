@@ -1,16 +1,33 @@
 """Tests for FastAPI server."""
-import pytest
 from datetime import datetime
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from codeharness.api.server import app, ServiceConfig, list_session_messages, search_sessions, rename_session, RenameSessionRequest, recent_sessions, archived_sessions, set_session_archive, ArchiveSessionRequest
-from fastapi import HTTPException
+from codeharness.api.server import (
+    ArchiveSessionRequest,
+    ArchiveWorkspaceRequest,
+    RenameSessionRequest,
+    ServiceConfig,
+    app,
+    archived_sessions,
+    archived_workspaces,
+    list_session_messages,
+    recent_sessions,
+    rename_session,
+    search_sessions,
+    set_session_archive,
+    set_workspace_archive,
+)
 from codeharness.infrastructure.database import Database
-from codeharness.infrastructure.models import PermissionMode, Workspace, Session, Run, RunStatus
-from codeharness.infrastructure.repositories import WorkspaceRepository, SessionRepository, RunRepository
+from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session, Workspace
+from codeharness.infrastructure.repositories import (
+    RunRepository,
+    SessionRepository,
+    WorkspaceRepository,
+)
 
 
 @pytest.fixture
@@ -311,9 +328,70 @@ async def test_archive_and_restore_session(tmp_path):
             await set_session_archive("ws", "session", ArchiveSessionRequest(archived=True))
             assert [item.id for item in await archived_sessions()] == ["session"]
             assert await recent_sessions() == []
+            await set_workspace_archive("ws", ArchiveWorkspaceRequest(archived=True))
+            assert [item.id for item in await archived_sessions()] == ["session"]
+            await set_workspace_archive("ws", ArchiveWorkspaceRequest(archived=False))
             await set_session_archive("ws", "session", ArchiveSessionRequest(archived=False))
             assert await archived_sessions() == []
             assert [item.id for item in await recent_sessions()] == ["session"]
+    finally:
+        await database.close()
+
+
+@pytest.mark.asyncio
+async def test_archive_and_restore_workspace(tmp_path):
+    database = Database(tmp_path / "workspace-archive.db")
+    await database.initialize()
+    now = datetime(2024, 1, 1)
+    try:
+        async with database.get_session() as db_session:
+            await WorkspaceRepository(db_session).create(Workspace(
+                id="ws", name="Test", root_path="/tmp", permission_mode=PermissionMode.READ_ONLY, created_at=now,
+            ))
+            await SessionRepository(db_session).create(Session(
+                id="session", workspace_id="ws", agent_id="agent", thread_id="thread",
+                title="Conversation", created_at=now, updated_at=now,
+            ))
+            await db_session.commit()
+
+        with patch("codeharness.api.server.database", database):
+            with pytest.raises(HTTPException) as error:
+                await set_workspace_archive("missing", ArchiveWorkspaceRequest(archived=True))
+            assert error.value.status_code == 404
+
+            await set_workspace_archive("ws", ArchiveWorkspaceRequest(archived=True))
+            assert [item.id for item in await archived_workspaces()] == ["ws"]
+            assert await recent_sessions() == []
+
+            await set_workspace_archive("ws", ArchiveWorkspaceRequest(archived=False))
+            assert await archived_workspaces() == []
+            assert [item.id for item in await recent_sessions()] == ["session"]
+    finally:
+        await database.close()
+
+
+@pytest.mark.asyncio
+async def test_recent_sessions_returns_all_active_records(tmp_path):
+    database = Database(tmp_path / "all-sessions.db")
+    await database.initialize()
+    now = datetime(2024, 1, 1)
+    try:
+        async with database.get_session() as db_session:
+            await WorkspaceRepository(db_session).create(Workspace(
+                id="ws", name="Test", root_path="/tmp", permission_mode=PermissionMode.READ_ONLY, created_at=now,
+            ))
+            repo = SessionRepository(db_session)
+            for index in range(105):
+                await repo.create(Session(
+                    id=f"session-{index}", workspace_id="ws", agent_id="agent",
+                    thread_id=f"thread-{index}", title=f"Conversation {index}", created_at=now, updated_at=now,
+                ))
+            await db_session.commit()
+
+        with patch("codeharness.api.server.database", database):
+            sessions = await recent_sessions()
+
+        assert len(sessions) == 105
     finally:
         await database.close()
 

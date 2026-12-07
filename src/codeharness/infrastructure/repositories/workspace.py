@@ -1,4 +1,5 @@
 """Repository for workspace data access."""
+from datetime import datetime
 from typing import Protocol
 
 from sqlalchemy import select, update
@@ -33,6 +34,10 @@ class WorkspaceRepositoryProtocol(Protocol):
         permission_mode: PermissionMode,
     ) -> bool:
         """Update a workspace's permission mode."""
+        ...
+
+    async def set_archived(self, workspace_id: str, archived: bool) -> bool:
+        """Archive or restore a workspace without deleting its data."""
         ...
 
 
@@ -129,6 +134,16 @@ class WorkspaceRepository:
             update(WorkspaceTable)
             .where(WorkspaceTable.id == workspace_id)
             .values(permission_mode=permission_mode.value)
+            .returning(WorkspaceTable.id)
+        )
+        return result.scalar_one_or_none() is not None
+
+    async def set_archived(self, workspace_id: str, archived: bool) -> bool:
+        """Archive or restore a workspace without deleting its data."""
+        result = await self._session.execute(
+            update(WorkspaceTable)
+            .where(WorkspaceTable.id == workspace_id)
+            .values(archived_at=datetime.utcnow() if archived else None)
             .returning(WorkspaceTable.id)
         )
         return result.scalar_one_or_none() is not None

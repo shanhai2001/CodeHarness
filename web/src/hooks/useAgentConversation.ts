@@ -135,6 +135,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
           setTracked(null);
           if (run.status === 'FAILED') setError(run.error || '运行失败，请检查状态后再操作。');
           forget(tracked.runId);
+          void queryClient.invalidateQueries({ queryKey: ['sessions', tracked.workspaceId] });
           void queryClient.invalidateQueries({ queryKey: ['recent-sessions'] });
           void queryClient.invalidateQueries({ queryKey: ['messages', tracked.workspaceId, tracked.sessionId] });
           return;
@@ -196,6 +197,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
       state.addMessage({ id: `${runId}-user`, role: 'user', content: message, timestamp: new Date().toISOString() });
       if (!sessionId) state.setCurrentSession({ id: run.session_id, workspace_id: workspaceId === '-' ? null : workspaceId, created_at: new Date().toISOString() });
       setTracked({ workspaceId, sessionId: run.session_id, runId });
+      void queryClient.invalidateQueries({ queryKey: ['sessions', workspaceId] });
       void queryClient.invalidateQueries({ queryKey: ['recent-sessions'] });
       return true;
     } catch (error) {

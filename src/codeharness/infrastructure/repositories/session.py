@@ -30,8 +30,8 @@ class SessionRepositoryProtocol(Protocol):
         """Search session titles and run text across active workspaces."""
         ...
 
-    async def list_recent(self, limit: int = 100) -> list[Session]:
-        """List recent sessions across active workspaces."""
+    async def list_recent(self, limit: int | None = None) -> list[Session]:
+        """List active sessions across active workspaces, newest first."""
         ...
 
     async def update_timestamp(self, session_id: str) -> None:
@@ -51,7 +51,7 @@ class SessionRepositoryProtocol(Protocol):
         ...
 
     async def list_archived(self, limit: int = 100) -> list[Session]:
-        """List archived sessions in active workspaces."""
+        """List archived sessions across all workspaces."""
         ...
 
 
@@ -82,15 +82,16 @@ class SessionRepository:
         self._session.add(session_table)
         await self._session.flush()
 
-    async def list_recent(self, limit: int = 100) -> list[Session]:
-        """List recent sessions across active workspaces."""
+    async def list_recent(self, limit: int | None = None) -> list[Session]:
+        """List active sessions across active workspaces, newest first."""
         stmt = (
             select(SessionTable)
             .outerjoin(WorkspaceTable, SessionTable.workspace_id == WorkspaceTable.id)
             .where(SessionTable.archived_at.is_(None), WorkspaceTable.archived_at.is_(None))
             .order_by(SessionTable.updated_at.desc())
-            .limit(limit)
         )
+        if limit is not None:
+            stmt = stmt.limit(limit)
         result = await self._session.execute(stmt)
         return [Session(id=row.id, workspace_id=row.workspace_id, agent_id=row.agent_id,
                         thread_id=row.thread_id, title=row.title, created_at=row.created_at,
@@ -98,10 +99,10 @@ class SessionRepository:
                 for row in result.scalars().all()]
 
     async def list_archived(self, limit: int = 100) -> list[Session]:
-        """List archived sessions in active workspaces."""
+        """List archived sessions across all workspaces."""
         stmt = (
-            select(SessionTable).outerjoin(WorkspaceTable, SessionTable.workspace_id == WorkspaceTable.id)
-            .where(SessionTable.archived_at.is_not(None), WorkspaceTable.archived_at.is_(None))
+            select(SessionTable)
+            .where(SessionTable.archived_at.is_not(None))
             .order_by(SessionTable.archived_at.desc()).limit(limit)
         )
         result = await self._session.execute(stmt)
