@@ -178,6 +178,7 @@ def _configured_model(
     model_id: str,
     *,
     metadata: dict | None = None,
+    is_default: bool = False,
 ) -> ConfiguredModel:
     now = datetime.utcnow()
     return ConfiguredModel(
@@ -188,7 +189,7 @@ def _configured_model(
         enabled=True,
         origin="discovered",
         availability="available",
-        is_default=False,
+        is_default=is_default,
         reasoning_supported=None,
         reasoning_options=None,
         reasoning_default=None,
@@ -251,6 +252,65 @@ async def test_memory_settings_api_defaults_to_enabled_without_saved_row(
         async with db.get_session() as session:
             row = await session.get(MemorySettingsTable, "default")
             assert row is None
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_memory_settings_exposes_default_extraction_model(tmp_path: Path):
+    db = Database(tmp_path / "memory-settings-models.db")
+    await db.initialize()
+    now = datetime.utcnow()
+    app = FastAPI()
+    app.include_router(make_memory_router(lambda: db, lambda: tmp_path))
+    try:
+        async with db.get_session() as session:
+            await ProviderRepository(session).create(
+                ModelProvider(
+                    id="provider",
+                    name="Test Provider",
+                    base_url="https://example.test/v1",
+                    api_format="openai-chat",
+                    auth_type="none",
+                    metadata_provider_id=None,
+                    enabled=True,
+                    preset_id=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await ModelConfigurationRepository(session).create(
+                _configured_model(
+                    "embedding-model",
+                    metadata={"type": "embedding"},
+                )
+            )
+            await ModelConfigurationRepository(session).create(
+                _configured_model(
+                    "chat-model",
+                    metadata={"type": "chat"},
+                    is_default=True,
+                )
+            )
+            await session.commit()
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.get("/api/memory/settings")
+
+        assert response.status_code == 200
+        assert response.json()["extraction_models"] == [
+            {
+                "id": "config-chat-model",
+                "model_id": "chat-model",
+                "display_name": "chat-model",
+                "provider_id": "provider",
+                "provider_name": "Test Provider",
+                "is_default": True,
+            }
+        ]
     finally:
         await db.close()
 

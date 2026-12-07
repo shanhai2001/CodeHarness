@@ -76,6 +76,7 @@ def _model_dict(model, provider) -> dict:
         "display_name": model.display_name,
         "provider_id": model.provider_id,
         "provider_name": provider.name,
+        "is_default": model.is_default,
     }
 
 

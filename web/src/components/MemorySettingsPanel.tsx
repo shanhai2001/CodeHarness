@@ -188,7 +188,6 @@ export default function MemorySettingsPanel({
   const [embeddingModelId, setEmbeddingModelId] = useState('');
   const [embeddingDimensions, setEmbeddingDimensions] = useState('');
   const [extractionModelId, setExtractionModelId] = useState('');
-  const [userScopeId, setUserScopeId] = useState('local');
   const [content, setContent] = useState('');
   const [scope, setScope] = useState<'project' | 'user'>('project');
   const [searchQuery, setSearchQuery] = useState('');
@@ -214,8 +213,14 @@ export default function MemorySettingsPanel({
         ? String(settings.embedding_dimensions)
         : '',
     );
-    setExtractionModelId(settings.extraction_model_config_id || '');
-    setUserScopeId(settings.user_scope_id);
+    const extractionModels = settings.extraction_models;
+    const selectedExtractionModel =
+      extractionModels.find(
+        (model) => model.id === settings.extraction_model_config_id,
+      ) ??
+      extractionModels.find((model) => model.is_default) ??
+      extractionModels[0];
+    setExtractionModelId(selectedExtractionModel?.id || '');
   }, [settingsQuery.data]);
 
   const embeddingModels = settingsQuery.data?.embedding_models || [];
@@ -251,7 +256,6 @@ export default function MemorySettingsPanel({
     embedding_model_config_id: embeddingModelId || null,
     embedding_dimensions: Number(embeddingDimensions) || null,
     extraction_model_config_id: extractionModelId || null,
-    user_scope_id: userScopeId.trim(),
   });
 
   const saveSettings = async (nextEnabled = enabled) => {
@@ -263,10 +267,6 @@ export default function MemorySettingsPanel({
     const dimensions = Number(embeddingDimensions);
     if (nextEnabled && (!Number.isInteger(dimensions) || dimensions < 1)) {
       setNotice({ kind: 'error', text: 'Embedding 维度必须是正整数' });
-      return;
-    }
-    if (!userScopeId.trim()) {
-      setNotice({ kind: 'error', text: '用户作用域不能为空' });
       return;
     }
     setBusy('settings');
@@ -602,25 +602,15 @@ export default function MemorySettingsPanel({
               onChange={(event) => setExtractionModelId(event.target.value)}
               className={fieldClass}
             >
-              <option value="">跟随默认模型</option>
+              {extractionModels.length === 0 && (
+                <option value="">暂无可用模型</option>
+              )}
               {extractionModels.map((model) => (
                 <option key={model.id} value={model.id}>
                   {model.provider_name} · {model.display_name}
                 </option>
               ))}
             </select>
-          </div>
-          <div>
-            <label htmlFor="memory-user-scope" className="text-xs font-medium">
-              用户作用域
-            </label>
-            <input
-              id="memory-user-scope"
-              value={userScopeId}
-              maxLength={200}
-              onChange={(event) => setUserScopeId(event.target.value)}
-              className={fieldClass}
-            />
           </div>
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">

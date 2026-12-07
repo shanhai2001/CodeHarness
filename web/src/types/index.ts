@@ -147,6 +147,7 @@ export interface MemoryModelOption {
   display_name: string;
   provider_id: string;
   provider_name: string;
+  is_default: boolean;
 }
 
 export interface MemorySettings {
