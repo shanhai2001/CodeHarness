@@ -48,6 +48,7 @@ function spanIcon(span: ObservabilitySpan) {
     case 'AGENT':
       return Bot;
     case 'LLM':
+    case 'CHAT_MODEL':
       return BrainCircuit;
     case 'TOOL':
       return Wrench;
@@ -135,6 +136,7 @@ function SpanRow({
   const left = Math.min(100, (offset / traceTotal) * 100);
   const width = Math.max(0.8, (span.duration_ms / traceTotal) * 100);
   const isError = span.status.toUpperCase() === 'ERROR';
+  const isModelSpan = ['LLM', 'CHAT_MODEL'].includes(span.span_type.toUpperCase());
   const attributes = Object.entries(span.attributes);
 
   return (
@@ -163,7 +165,7 @@ function SpanRow({
 
         <div className="relative h-5 rounded-full bg-[#f2f2ef]" title={`开始偏移 ${formatDuration(offset)}，耗时 ${formatDuration(span.duration_ms)}`}>
           <div
-            className={`absolute top-0 h-5 rounded-full ${isError ? 'bg-[#d9776d]' : span.span_type.toUpperCase() === 'LLM' ? 'bg-[#6d8fb0]' : span.span_type.toUpperCase() === 'TOOL' ? 'bg-[#8a9a73]' : 'bg-[#999]'}`}
+            className={`absolute top-0 h-5 rounded-full ${isError ? 'bg-[#d9776d]' : isModelSpan ? 'bg-[#6d8fb0]' : span.span_type.toUpperCase() === 'TOOL' ? 'bg-[#8a9a73]' : 'bg-[#999]'}`}
             style={{ left: `${left}%`, width: `${Math.min(100 - left, width)}%` }}
           />
         </div>

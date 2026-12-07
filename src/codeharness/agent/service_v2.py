@@ -185,7 +185,7 @@ class AgentServiceV2:
         for chunk in chunks:
             with traced_span(
                 "llm.call",
-                "LLM",
+                "CHAT_MODEL",
                 error_code="MODEL_FAILED",
             ) as span:
                 messages = [

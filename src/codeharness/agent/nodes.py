@@ -146,7 +146,7 @@ async def model_node(
         try:
             with traced_span(
                 "llm.call",
-                "LLM",
+                "CHAT_MODEL",
                 error_code="MODEL_FAILED",
             ) as span:
                 record_llm_call()

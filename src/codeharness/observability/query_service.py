@@ -39,6 +39,7 @@ _ATTRIBUTE_LENGTH = 256
 _TREND_BUCKETS = 12
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9._:@+/-]{1,300}$")
 _TRACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,300}$")
+_HIDDEN_TRACE_SPANS = frozenset({"context.build"})
 
 _SAFE_ATTRIBUTE_KEYS = frozenset(
     {
@@ -251,6 +252,8 @@ def _display_name_for_span(name: str, span_type: str) -> str:
     if name.startswith("tool."):
         tool_name = name.split(".", 1)[1]
         return _TOOL_LABELS.get(tool_name, tool_name)
+    if span_type in {"CHAT_MODEL", "LLM"}:
+        return "模型调用"
     if span_type == "RETRIEVER":
         return "检索"
     if span_type == "EMBEDDING":
@@ -710,6 +713,10 @@ class ObservabilityQueryService:
             status = _enum_value(getattr(getattr(span, "status", None), "status_code", None))
             span_type = _enum_value(getattr(span, "span_type", None)) or "UNKNOWN"
             name = str(getattr(span, "name", "") or "unknown")
+            if name in _HIDDEN_TRACE_SPANS:
+                for child in children.get(span_id, []):
+                    visit(child, depth)
+                return
             model = attributes.get("codeharness.model.id")
             tool_name = attributes.get("codeharness.tool.name")
             cost = attributes.get("mlflow.llm.cost")

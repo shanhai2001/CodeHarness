@@ -333,6 +333,78 @@ def test_trace_detail_builds_tree_and_returns_complete_content():
     }
 
 
+def test_trace_detail_hides_context_build_but_keeps_compaction():
+    start = 1_700_000_000_000_000_000
+    root = _span(
+        "span-root",
+        parent_id=None,
+        name="agent.run",
+        span_type="AGENT",
+        start_ns=start,
+        end_ns=start + 100_000_000,
+    )
+    context = _span(
+        "span-context",
+        parent_id="span-root",
+        name="context.build",
+        span_type="CHAIN",
+        start_ns=start + 10_000_000,
+        end_ns=start + 80_000_000,
+    )
+    compact = _span(
+        "span-compact",
+        parent_id="span-context",
+        name="context.compact",
+        span_type="CHAIN",
+        start_ns=start + 20_000_000,
+        end_ns=start + 60_000_000,
+    )
+    trace = _trace("tr-hidden-context", spans=[root, context, compact])
+    client = _FakeClient(traces=[trace])
+    service = ObservabilityQueryService(
+        "sqlite:///test.db",
+        "CodeHarness",
+        client_factory=lambda: client,
+    )
+
+    detail = service.get_trace("tr-hidden-context")
+
+    assert [span.name for span in detail.spans] == ["agent.run", "context.compact"]
+    assert [span.depth for span in detail.spans] == [0, 1]
+
+
+def test_trace_detail_maps_native_chat_model_span():
+    start = 1_700_000_000_000_000_000
+    root = _span(
+        "span-root",
+        parent_id=None,
+        name="agent.run",
+        span_type="AGENT",
+        start_ns=start,
+        end_ns=start + 100_000_000,
+    )
+    model = _span(
+        "span-model",
+        parent_id="span-root",
+        name="ChatCompletion",
+        span_type="CHAT_MODEL",
+        start_ns=start + 10_000_000,
+        end_ns=start + 80_000_000,
+    )
+    trace = _trace("tr-chat-model", spans=[root, model])
+    client = _FakeClient(traces=[trace])
+    service = ObservabilityQueryService(
+        "sqlite:///test.db",
+        "CodeHarness",
+        client_factory=lambda: client,
+    )
+
+    detail = service.get_trace("tr-chat-model")
+
+    assert detail.spans[1].span_type == "CHAT_MODEL"
+    assert detail.spans[1].display_name == "模型调用"
+
+
 def test_cleanup_deletes_traces_before_retention_cutoff():
     client = _FakeClient()
     service = ObservabilityQueryService(

@@ -156,7 +156,7 @@ web/src/features/observability/
 | `agent.run` | 根执行、结果状态、总 Token、恢复标记 |
 | `llm.call` | 供应商、模型、流式标记、尝试次数、TTFT、结束原因、Token |
 | `tool.<name>` | 工具名、调用 ID、结果状态、输出字节数 |
-| `context.build` / `context.compact` | Token、预算、压缩策略和结果 |
+| `context.build` / `context.compact` | 两者仍写入 MLflow；产品链路隐藏 `context.build`，保留压缩步骤及其结果 |
 | `memory.retrieve` / `memory.write` | 检索数量、注入大小和写入结果 |
 | `embedding.generate` | Embedding 模型、批大小和维度 |
 
@@ -165,6 +165,17 @@ web/src/features/observability/
 - metadata：`mlflow.trace.session = session_id`
 - tags：`codeharness.run_id`、`codeharness.workspace_id`
 - 根 Span 属性：`codeharness.outcome`、`codeharness.tokens.total`
+
+模型和工具在详情页使用可区分的展示名，不新增埋点字段：
+
+| Span | 既有字段 | 展示名 |
+|---|---|---|
+| 模型调用 | `finish_reason=tool_calls` | `Model · 规划工具` |
+| 模型调用 | `finish_reason=stop` | `Model · 分析并回答` |
+| 模型调用 | 其他或缺失 | `Model · 调用` |
+| 工具调用 | `codeharness.tool.name` | `Tool · 工具中文名`，例如 `Tool · 列出文件` |
+
+模型与工具的后缀继续保留中文动作说明；`Model` / `Tool` 前缀只用于产品界面区分，不改变 MLflow 原始 Span 名称、类型或数据。
 
 ### 5.2 为列表页补充轻量摘要
 

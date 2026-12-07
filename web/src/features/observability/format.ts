@@ -83,6 +83,7 @@ export function spanTypeLabel(type: string): string {
     case 'AGENT':
       return 'Agent';
     case 'LLM':
+    case 'CHAT_MODEL':
       return '模型';
     case 'TOOL':
       return '工具';
@@ -113,8 +114,31 @@ export function toolNameLabel(name: string): string {
   return TOOL_LABELS[name] || name;
 }
 
+function modelCallLabel(span: ObservabilitySpan): string {
+  if (span.status.toUpperCase() === 'ERROR') return 'Model · 调用失败';
+
+  const finishReason = String(
+    span.attributes['codeharness.model.finish_reason'] ?? '',
+  ).toLowerCase();
+  switch (finishReason) {
+    case 'tool_calls':
+      return 'Model · 规划工具';
+    case 'stop':
+      return 'Model · 分析并回答';
+    case 'length':
+      return 'Model · 输出截断';
+    case 'content_filter':
+      return 'Model · 内容被过滤';
+    default:
+      return 'Model · 调用';
+  }
+}
+
 export function spanDisplayName(span: ObservabilitySpan): string {
-  if (span.tool_name) return toolNameLabel(span.tool_name);
+  if (span.tool_name) return `Tool · ${toolNameLabel(span.tool_name)}`;
+  if (['LLM', 'CHAT_MODEL'].includes(span.span_type.toUpperCase())) {
+    return modelCallLabel(span);
+  }
   return span.display_name;
 }
 

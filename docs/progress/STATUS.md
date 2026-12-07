@@ -7,6 +7,9 @@
 - 已完成：详情 API 返回 Span `inputs`/`outputs`，前端展开步骤后显示完整输入和完整输出，支持复制、长内容滚动，并提示旧记录可能只有元数据。
 - 已完成：新增 `POST /api/observability/cleanup`，按服务端 `retention_days` 调用 `MlflowClient.delete_traces()`；页面提供清理按钮、不可恢复警告、保留天数说明和二次确认，成功后显示删除数量与截止时间。没有定时任务，也不设计按用户/角色的额外清理授权。
 - 验证：后端全量 `441 passed, 1 skipped`；可观测性、查询和 Provider 定向测试 `29 passed, 1 skipped`；前端 `type-check`、`lint`、生产构建通过。向本机 MLflow 写入唯一临时 Trace，确认示例 Token、完整长文本、模型请求体、工具参数和工具结果均原样显示；验收后按 Trace ID 删除该记录。Chrome 验证执行记录、详情、清理弹窗、取消和 Escape；390px 视口下弹窗和详情可用。
+- 展示调整：产品链路详情隐藏 `context.build`，避免把内部上下文装配过程作为观测步骤；实际压缩 `context.compact` 仍保留。MLflow 原始数据不删除，高级诊断仍可查看完整 Span。
+- 展示调整：模型调用 Span 使用 MLflow 原生 `CHAT_MODEL` 类型，查询层和前端同时兼容旧 `LLM` 记录；不新增模型用途分类或统计。
+- 展示调整：详情页根据既有 `finish_reason` 将模型调用显示为 `Model · 规划工具` 或 `Model · 分析并回答`，工具显示为 `Tool · 工具名`；不新增埋点。
 - 修复：清理弹窗打开时焦点被外层返回按钮抢走；现将焦点移到取消按钮，关闭后恢复到清理入口。
 - 限制：完整 Trace 可能包含 Token、环境变量、源码和工具结果等敏感数据，仅依赖本机 loopback 边界保护；未设计多用户授权、加密或自动备份。旧 Trace 不会补全内容；未在 UI 执行真实删除，避免清理用户现有记录；10,000 条 Trace 性能基准仍待补。
 - 下一步：等待用户验收；合并、推送和分支清理需用户明确授权。
