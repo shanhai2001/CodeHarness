@@ -1,4 +1,4 @@
-"""Skill system for reusable task templates."""
+"""Skill system for reusable task templates and Agent Skills."""
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -82,13 +82,38 @@ class Skill:
 
         for param in self.definition.inputs:
             if param.name in inputs:
-                validated[param.name] = inputs[param.name]
+                value = inputs[param.name]
+                valid = False
+                if param.type in {"string", "text"}:
+                    valid = isinstance(value, str)
+                elif param.type == "integer":
+                    valid = isinstance(value, int) and not isinstance(value, bool)
+                elif param.type == "number":
+                    valid = isinstance(value, (int, float)) and not isinstance(value, bool)
+                elif param.type == "boolean":
+                    valid = isinstance(value, bool)
+                elif param.type == "list[string]":
+                    valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
+                elif param.type == "object":
+                    valid = isinstance(value, dict)
+                else:
+                    raise ValueError(f"Unsupported input type for {param.name}: {param.type}")
+                if not valid:
+                    raise ValueError(
+                        f"Invalid input type for {param.name}: expected {param.type}"
+                    )
+                validated[param.name] = value
             elif param.required and param.default is None:
                 raise ValueError(f"Required input missing: {param.name}")
             elif param.default is not None:
                 validated[param.name] = param.default
 
         return validated
+
+    def build_prompt(self, inputs: dict[str, Any]) -> str:
+        """Validate inputs and produce the final task prompt."""
+        validated = self.validate_inputs(inputs)
+        return self.render_instructions(validated)
 
     def render_instructions(self, inputs: dict[str, Any]) -> str:
         """
@@ -245,3 +270,67 @@ class SkillRegistry:
                     pass
 
         return count
+
+
+# Agent Skills integration. The classes above are retained for compatibility
+# with the earlier YAML task-template loader.
+from codeharness.skills.importer import (  # noqa: E402
+    ImportCandidate,
+    ImportResult,
+    SkillImporter,
+)
+from codeharness.skills.models import (  # noqa: E402
+    ActivatedSkill,
+    InvocationPolicy,
+    ParsedSkill,
+    SkillActivationResult,
+    SkillRecord,
+    SkillScope,
+)
+from codeharness.skills.parser import (  # noqa: E402
+    SkillParseError,
+    parse_skill_directory,
+    read_skill_resource,
+)
+from codeharness.skills.registry import (  # noqa: E402
+    DiscoveryRoot,
+)
+from codeharness.skills.registry import (  # noqa: E402
+    SkillRegistry as AgentSkillRegistry,
+)
+from codeharness.skills.service import (  # noqa: E402
+    SkillError,
+    SkillManager,
+    SkillService,
+)
+from codeharness.skills.state import SkillStateError, SkillStateStore  # noqa: E402
+from codeharness.skills.tools import LoadSkillTool  # noqa: E402
+
+__all__ = [
+    "ActivatedSkill",
+    "AgentSkillRegistry",
+    "DiscoveryRoot",
+    "ImportCandidate",
+    "ImportResult",
+    "InvocationPolicy",
+    "LoadSkillTool",
+    "ParsedSkill",
+    "Skill",
+    "SkillActivationResult",
+    "SkillDefinition",
+    "SkillError",
+    "SkillExample",
+    "SkillImporter",
+    "SkillInput",
+    "SkillLoader",
+    "SkillManager",
+    "SkillParseError",
+    "SkillRecord",
+    "SkillRegistry",
+    "SkillScope",
+    "SkillService",
+    "SkillStateError",
+    "SkillStateStore",
+    "parse_skill_directory",
+    "read_skill_resource",
+]

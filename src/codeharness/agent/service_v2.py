@@ -58,6 +58,8 @@ from codeharness.observability import (
     traced_span,
     update_trace_summary,
 )
+from codeharness.skills.service import SkillService
+from codeharness.skills.tools import LoadSkillTool
 from codeharness.workspace.builtin_tools import AskUserTool
 from codeharness.workspace.tools import ToolDefinition, ToolRegistry
 
@@ -71,6 +73,7 @@ class RunRequest:
     session_id: str | None = None
     workspace_id: str | None = "default"
     existing_run_id: str | None = None
+    skill_ids: list[str] | None = None
 
 
 @dataclass
@@ -111,6 +114,7 @@ class AgentServiceV2:
         mcp_manager: McpClientManager | None = None,
         tool_result_store: ToolResultStore | None = None,
         memory_job_repo: MemoryJobRepository | None = None,
+        skill_service: SkillService | None = None,
     ) -> None:
         """
         Initialize agent service V2.
@@ -151,6 +155,18 @@ class AgentServiceV2:
         self.mcp_manager = mcp_manager
         self.tool_result_store = tool_result_store
         self.memory_job_repo = memory_job_repo
+        self.skill_service = skill_service
+        if (
+            skill_service is not None
+            and not tool_registry.has_tool(LoadSkillTool.name)
+        ):
+            try:
+                if skill_service.auto_skills():
+                    tool_registry.register(LoadSkillTool(skill_service))
+            except Exception:
+                # Skill discovery failures must not make the primary Agent
+                # runtime unavailable.
+                pass
         self.context_manager = ContextManager(
             snapshot_repo=snapshot_repo,
             token_counter=self.token_counter,
@@ -170,6 +186,7 @@ class AgentServiceV2:
             hook_registry=hook_registry,
             tool_result_store=tool_result_store,
             context_manager=self.context_manager,
+            skill_service=skill_service,
         )
         self.graph: Any = self.graph_builder.build()
 
@@ -553,6 +570,13 @@ class AgentServiceV2:
             )
 
         try:
+            if self.skill_service is not None:
+                manual_skills = self.skill_service.activate_manual(request.skill_ids)
+            elif request.skill_ids:
+                raise ValueError("Skills are unavailable for this runtime")
+            else:
+                manual_skills = []
+
             # Load session history if continuing conversation
             messages = []
             if load_history and request.session_id:
@@ -619,6 +643,7 @@ class AgentServiceV2:
             initial_state: AgentState = {
                 "messages": all_messages,
                 "context_messages": all_messages,
+                "activated_skills": manual_skills,
                 "pending_tool_calls": [],
                 "iteration": 0,
                 "max_iterations": max_iterations,

@@ -55,7 +55,10 @@ class ReadFileTool:
     """Tool for reading file contents."""
 
     name = "read_file"
-    description = "Read file content with line numbers"
+    description = (
+        "Read file content with line numbers. Skill resources use "
+        "skill://<skill-name>/<relative-path>."
+    )
     parameters = {
         "type": "object",
         "properties": {

@@ -1,5 +1,6 @@
 """File system operations with security checks."""
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
@@ -33,7 +34,12 @@ class FileSystemProtocol(Protocol):
 class FileSystem:
     """File system operations within a workspace."""
 
-    def __init__(self, root_path: Path) -> None:
+    def __init__(
+        self,
+        root_path: Path,
+        *,
+        skill_resource_reader: Callable[[str, str], dict] | None = None,
+    ) -> None:
         """
         Initialize file system.
 
@@ -45,6 +51,17 @@ class FileSystem:
             raise ValueError(f"Root path does not exist: {self.root_path}")
         if not self.root_path.is_dir():
             raise ValueError(f"Root path is not a directory: {self.root_path}")
+        self.skill_resource_reader = skill_resource_reader
+
+    @staticmethod
+    def _skill_resource_path(path: str) -> tuple[str, str] | None:
+        if not path.startswith("skill://"):
+            return None
+        rest = path[len("skill://") :]
+        name, separator, relative = rest.partition("/")
+        if not separator or not name or not relative:
+            raise SecurityError("Skill resource path must be skill://<name>/<relative-path>")
+        return name, relative
 
     def validate_path(self, path: str) -> Path:
         """
@@ -111,6 +128,30 @@ class FileSystem:
         Returns:
             Dict with status, content, hash, total_lines, truncated
         """
+        skill_path = self._skill_resource_path(path)
+        if skill_path is not None:
+            if self.skill_resource_reader is None:
+                return {"status": "error", "error": "Skill resources are unavailable"}
+            try:
+                resource = self.skill_resource_reader(*skill_path)
+            except Exception as error:
+                return {"status": "error", "error": str(error)}
+            content = str(resource.get("content", ""))
+            lines = content.splitlines()
+            total_lines = len(lines)
+            selected_lines = lines[offset : offset + limit]
+            truncated = offset + limit < total_lines
+            return {
+                "status": "success",
+                "content": "\n".join(
+                    f"{index + offset + 1:6d}\t{line}"
+                    for index, line in enumerate(selected_lines)
+                ),
+                "hash": resource.get("hash", ""),
+                "total_lines": total_lines,
+                "truncated": truncated,
+            }
+
         full_path = self.validate_path(path)
 
         if not full_path.exists():

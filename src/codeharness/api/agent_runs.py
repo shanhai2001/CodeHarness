@@ -57,6 +57,7 @@ from codeharness.infrastructure.tables import (
     SessionTable,
     ToolExecutionTable,
 )
+from codeharness.skills.service import SkillError, SkillManager
 from codeharness.workspace.builtin_tools import AskUserTool, create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
 from codeharness.workspace.tools import ToolRegistry
@@ -71,6 +72,7 @@ class StartAgentRun(BaseModel):
     permission_mode: Literal["read-only", "workspace-write"] = "read-only"
     model_id: str | None = Field(default=None, min_length=1, max_length=200)
     reasoning_effort: Literal["low", "medium", "high", "xhigh", "max", "none", "on", "off"] | None = None
+    skill_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
 class AnswerQuestion(BaseModel):
@@ -83,6 +85,16 @@ def make_agent_router(
 ) -> APIRouter:
     router = APIRouter()
     tasks: dict[str, asyncio.Task] = {}
+    skill_manager: SkillManager | None = None
+    skill_manager_dir: Path | None = None
+
+    def workspace_skill_manager() -> SkillManager:
+        nonlocal skill_manager, skill_manager_dir
+        selected_dir = Path(get_data_dir()).expanduser().resolve()
+        if skill_manager is None or skill_manager_dir != selected_dir:
+            skill_manager = SkillManager(selected_dir)
+            skill_manager_dir = selected_dir
+        return skill_manager
 
     def acquire_run_lock(db: Database, run_id: str) -> int | None:
         lock_dir = db.db_path.parent / "run-locks"
@@ -270,11 +282,20 @@ def make_agent_router(
         registry.register(AskUserTool())
         result_store = ToolResultStore(Path(get_data_dir()))
         registry.register(ReadToolResultTool(result_store))
+        skill_service = workspace_skill_manager().service(workspace_id, None)
         if workspace_id is not None:
             workspace = await WorkspaceRepository(session).get(workspace_id)
             if workspace is None:
                 raise ValueError("Workspace not found")
-            for tool in create_builtin_tools(FileSystem(Path(workspace.root_path))):
+            skill_service = workspace_skill_manager().service(
+                workspace.id,
+                Path(workspace.root_path),
+            )
+            filesystem = FileSystem(
+                Path(workspace.root_path),
+                skill_resource_reader=skill_service.skill_read_resolver(),
+            )
+            for tool in create_builtin_tools(filesystem):
                 registry.register(tool)
         try:
             memory_runtime = await build_memory_runtime(
@@ -304,6 +325,7 @@ def make_agent_router(
             memory_service=memory_service,
             tool_result_store=result_store,
             memory_job_repo=MemoryJobRepository(session),
+            skill_service=skill_service,
         )
 
     async def work(db: Database, provider, run_id: str, workspace_id: str | None, answer=None):
@@ -355,6 +377,7 @@ def make_agent_router(
                     omit_temperature,
                     provider_config_id,
                 ) = await AgentRunRepository(session).model_settings(run_id)
+                skill_ids = await AgentRunRepository(session).skill_ids(run_id)
                 if selected_model is not None:
                     if callable(getattr(provider, "with_options", None)):
                         provider = provider.with_options(selected_model, reasoning_effort, omit_temperature)
@@ -379,7 +402,7 @@ def make_agent_router(
                 if answer is None:
                     result = await service.execute(RunRequest(workspace_path=Path("."), workspace_id=workspace_id,
                                                    session_id=run.session_id, user_message=run.user_message or "",
-                                                   existing_run_id=run_id), load_history=True)
+                                                   existing_run_id=run_id, skill_ids=skill_ids), load_history=True)
                 else:
                     result = await service.resume_claimed(run_id, answer)
             queue.put_nowait(("run.status", {"status": result.status.value}))
@@ -474,6 +497,28 @@ def make_agent_router(
         )
         if workspace_id is None and mode != PermissionMode.READ_ONLY:
             raise HTTPException(status_code=400, detail="选择工作空间后才能启用自动模式")
+        skill_service = workspace_skill_manager().service(None, None)
+        if workspace_id is not None:
+            async with db.get_session() as skill_lookup_session:
+                skill_workspace = await WorkspaceRepository(
+                    skill_lookup_session
+                ).get(workspace_id)
+            if skill_workspace is None:
+                raise HTTPException(status_code=404, detail="Workspace not found")
+            skill_service = workspace_skill_manager().service(
+                skill_workspace.id,
+                Path(skill_workspace.root_path),
+            )
+        try:
+            selected_skill_ids = [
+                record.id
+                for record in await asyncio.to_thread(
+                    skill_service.validate_manual_ids,
+                    request.skill_ids,
+                )
+            ]
+        except SkillError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
         run_id = str(request.run_id)
         async with db.get_session() as session:
             # Serialize checks and creation, so one workspace has at most one active run.
@@ -486,8 +531,18 @@ def make_agent_router(
                 conversation = await SessionRepository(session).get(existing.session_id)
                 saved_mode = await AgentRunRepository(session).mode(run_id)
                 saved_model, saved_effort, _, saved_provider_config = await AgentRunRepository(session).model_settings(run_id)
+                saved_skill_ids = await AgentRunRepository(session).skill_ids(run_id)
                 requested_saved_model = saved_provider_config or saved_model
-                if not conversation or conversation.workspace_id != workspace_id or existing.user_message != request.user_message or saved_mode != mode or (request.model_id is not None and requested_saved_model != request.model_id) or saved_effort != request.reasoning_effort or (request.session_id and request.session_id != existing.session_id):
+                if (
+                    not conversation
+                    or conversation.workspace_id != workspace_id
+                    or existing.user_message != request.user_message
+                    or saved_mode != mode
+                    or (request.model_id is not None and requested_saved_model != request.model_id)
+                    or saved_effort != request.reasoning_effort
+                    or (request.session_id and request.session_id != existing.session_id)
+                    or (request.skill_ids and saved_skill_ids != selected_skill_ids)
+                ):
                     raise HTTPException(status_code=409, detail="Run identifier already used")
                 if existing.status == RunStatus.CREATED:
                     await session.commit()
@@ -540,6 +595,7 @@ def make_agent_router(
                 request.reasoning_effort,
                 omit_temperature,
                 provider_config_id,
+                selected_skill_ids,
             )
             await session.commit()
         async with db.get_session() as session:

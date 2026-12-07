@@ -40,6 +40,7 @@ class Database:
                     "provider_config_id": "VARCHAR",
                     "reasoning_effort": "VARCHAR",
                     "omit_temperature": "BOOLEAN NOT NULL DEFAULT 0",
+                    "skill_ids": "TEXT",
                 }
                 if agent_columns and any(name not in {c[1] for c in agent_columns} for name in wanted):
                     db.execute("BEGIN IMMEDIATE")

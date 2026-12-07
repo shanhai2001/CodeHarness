@@ -13,6 +13,7 @@ import {
   Moon,
   Pencil,
   Plus,
+  Puzzle,
   RefreshCw,
   Search,
   Server,
@@ -45,8 +46,9 @@ import type {
 } from '../types';
 import type { Theme } from '../theme';
 import MemorySettingsPanel from './MemorySettingsPanel';
+import SkillsSettingsPanel from './SkillsSettingsPanel';
 
-type Section = 'general' | 'providers' | 'memory';
+type Section = 'general' | 'providers' | 'memory' | 'skills';
 type Notice = { kind: 'success' | 'error'; text: string } | null;
 
 type ProviderForm = {
@@ -487,6 +489,10 @@ export default function SettingsDialog({
               <Brain size={16} aria-hidden="true" />
               <span>记忆</span>
             </button>
+            <button type="button" onClick={() => { setSection('skills'); setSelectedProviderId(null); setNotice(null); }} aria-current={section === 'skills' ? 'page' : undefined} className={`flex min-w-[132px] items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${section === 'skills' ? 'bg-[#202020] text-white shadow-sm' : 'text-[#555] hover:bg-[#ededE9]'}`}>
+              <Puzzle size={16} aria-hidden="true" />
+              <span>Skills</span>
+            </button>
           </nav>
         </aside>
 
@@ -546,6 +552,8 @@ export default function SettingsDialog({
               </section>
             ) : section === 'memory' ? (
               <MemorySettingsPanel workspaceId={workspaceId} />
+            ) : section === 'skills' ? (
+              <SkillsSettingsPanel workspaceId={workspaceId} />
             ) : settings.isError ? (
               <div className="flex flex-1 flex-col items-center justify-center text-center">
                 <AlertCircle size={28} className="text-[#9c4b42]" aria-hidden="true" />

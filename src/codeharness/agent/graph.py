@@ -11,6 +11,7 @@ from codeharness.agent.tool_executor import ToolExecutor
 from codeharness.context.manager import ContextManager
 from codeharness.context.offloading import ToolResultStore
 from codeharness.hooks import HookRegistry
+from codeharness.skills.service import SkillService
 from codeharness.workspace.tools import ToolRegistry
 
 
@@ -28,6 +29,7 @@ class AgentGraphBuilder:
         hook_registry: HookRegistry | None = None,
         tool_result_store: ToolResultStore | None = None,
         context_manager: ContextManager | None = None,
+        skill_service: SkillService | None = None,
     ) -> None:
         """
         Initialize graph builder.
@@ -47,6 +49,7 @@ class AgentGraphBuilder:
         self.hook_registry = hook_registry
         self.tool_result_store = tool_result_store
         self.context_manager = context_manager
+        self.skill_service = skill_service
 
     def build(self, checkpoint_path: str | None = None, checkpointer=None):
         """
@@ -71,6 +74,7 @@ class AgentGraphBuilder:
             context_window=self.context_window,
             hook_registry=self.hook_registry,
             context_manager=self.context_manager,
+            skill_service=self.skill_service,
         )
 
         tool_fn = partial(

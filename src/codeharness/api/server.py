@@ -229,6 +229,8 @@ from codeharness.api.settings import make_settings_router
 app.include_router(make_settings_router(lambda: database, configured_data_dir))
 from codeharness.api.memory import make_memory_router
 app.include_router(make_memory_router(lambda: database, configured_data_dir))
+from codeharness.api.skills import make_skills_router
+app.include_router(make_skills_router(lambda: database, configured_data_dir))
 from codeharness.api.observability import make_observability_router
 app.include_router(
     make_observability_router(

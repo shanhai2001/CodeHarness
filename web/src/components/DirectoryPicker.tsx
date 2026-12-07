@@ -21,11 +21,19 @@ interface DirectoryPickerProps {
   initialPath?: string;
   onSelect: (path: string) => void;
   onCancel: () => void;
+  title?: string;
+  confirmLabel?: string;
 }
 
 const API_BASE = '/api';
 
-export default function DirectoryPicker({ initialPath, onSelect, onCancel }: DirectoryPickerProps) {
+export default function DirectoryPicker({
+  initialPath,
+  onSelect,
+  onCancel,
+  title = '选择工作空间目录',
+  confirmLabel = '选择此目录',
+}: DirectoryPickerProps) {
   const [currentPath, setCurrentPath] = useState<string>('');
   const [parent, setParent] = useState<string | null>(null);
   const [directories, setDirectories] = useState<Directory[]>([]);
@@ -121,7 +129,7 @@ export default function DirectoryPicker({ initialPath, onSelect, onCancel }: Dir
       <div className="bg-white rounded-lg shadow-xl w-[800px] h-[600px] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b">
-          <h2 className="text-lg font-semibold">选择工作空间目录</h2>
+          <h2 className="text-lg font-semibold">{title}</h2>
           <button
             onClick={onCancel}
             className="p-1 hover:bg-gray-100 rounded"
@@ -223,7 +231,7 @@ export default function DirectoryPicker({ initialPath, onSelect, onCancel }: Dir
               disabled={!currentPath}
               className="px-4 py-2 text-sm bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              选择此目录
+              {confirmLabel}
             </button>
           </div>
         </div>

@@ -18,6 +18,9 @@ class AgentState(TypedDict):
     # Messages with automatic append behavior
     messages: Annotated[list[ModelMessage], add_messages]
 
+    # Skills loaded for this run. Each item is a JSON-safe activation snapshot.
+    activated_skills: list[dict[str, str]]
+
     # Budgeted view supplied to the model. Unlike messages, this value is
     # replaced when compaction occurs while the original history is retained.
     context_messages: list

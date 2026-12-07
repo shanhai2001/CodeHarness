@@ -152,6 +152,68 @@ export interface ProviderMutation {
   enabled?: boolean;
 }
 
+export type SkillInvocationPolicy = 'auto' | 'manual' | 'disabled';
+export type SkillStatus = 'available' | 'untrusted' | 'disabled' | 'shadowed' | 'invalid';
+
+export interface SkillSummary {
+  id: string;
+  name: string;
+  description: string;
+  scope: 'global' | 'project';
+  workspace_id: string | null;
+  directory: string;
+  source_root: string;
+  policy: SkillInvocationPolicy;
+  configured_policy: SkillInvocationPolicy;
+  trusted: boolean;
+  managed: boolean;
+  effective: boolean;
+  status: SkillStatus;
+  status_reason: string | null;
+  version: string | null;
+  license: string | null;
+  compatibility: string | null;
+  metadata: Record<string, string>;
+  issues: string[];
+  shadowed_by_id: string | null;
+}
+
+export interface SkillDetail extends SkillSummary {
+  content: string;
+  frontmatter: Record<string, unknown>;
+  allowed_tools: string[];
+  resources: string[];
+  content_hash: string;
+  directory_hash: string;
+}
+
+export interface SkillListResponse {
+  items: SkillSummary[];
+  total: number;
+  available: number;
+}
+
+export interface SkillCandidate {
+  candidate_id: string;
+  source_directory: string;
+  name: string;
+  description: string;
+  writable: boolean;
+  error: string | null;
+}
+
+export interface SkillDiscoverResponse {
+  source_dir: string;
+  candidates: SkillCandidate[];
+}
+
+export interface SkillImportResult {
+  name: string;
+  status: 'imported' | 'error';
+  skill_id: string | null;
+  message: string;
+}
+
 export interface MemoryModelOption {
   id: string;
   model_id: string;

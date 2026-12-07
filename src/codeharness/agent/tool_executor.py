@@ -110,8 +110,10 @@ class ToolExecutor:
             "read_file",
             "list_files",
             "grep",
+            "read_tool_result",
             "ask_user",
             "remember_memory",
+            "load_skill",
         }:
             return AuthzDecision(action="allow", reason="")
         if tool_call.name in {"write_file", "edit_file"}:

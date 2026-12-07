@@ -27,6 +27,11 @@ import type {
   ProviderMutation,
   ProviderSettings,
   ReasoningEffort,
+  SkillDetail,
+  SkillDiscoverResponse,
+  SkillImportResult,
+  SkillInvocationPolicy,
+  SkillListResponse,
 } from '../types';
 
 const API_BASE = '/api';
@@ -93,10 +98,102 @@ export function cleanupObservabilityTraces() {
   );
 }
 
-export function startAgentRun(workspaceId: string, data: {run_id: string; user_message: string; session_id?: string; permission_mode: AgentMode; model_id?: string; reasoning_effort?: ReasoningEffort | null}) {
+export function startAgentRun(workspaceId: string, data: {run_id: string; user_message: string; session_id?: string; permission_mode: AgentMode; model_id?: string; reasoning_effort?: ReasoningEffort | null; skill_ids?: string[]}) {
   return agentRequest<{run_id: string; session_id: string; status: string}>(`${API_BASE}/workspaces/${workspaceId}/agent-runs`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
+}
+
+function skillQuery(workspaceId?: string, extra?: Record<string, string | boolean | undefined>) {
+  const params = new URLSearchParams();
+  if (workspaceId) params.set('workspace_id', workspaceId);
+  for (const [key, value] of Object.entries(extra || {})) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : '';
+}
+
+export function getSkills(
+  workspaceId?: string,
+  options: { q?: string; scope?: 'global' | 'project'; availableOnly?: boolean } = {},
+) {
+  return agentRequest<SkillListResponse>(
+    `${API_BASE}/skills${skillQuery(workspaceId, {
+      q: options.q,
+      scope: options.scope,
+      available_only: options.availableOnly,
+    })}`,
+  );
+}
+
+export function getSkill(skillId: string, workspaceId?: string) {
+  return agentRequest<SkillDetail>(
+    `${API_BASE}/skills/${encodeURIComponent(skillId)}${skillQuery(workspaceId)}`,
+  );
+}
+
+export function refreshSkills(workspaceId?: string) {
+  return agentRequest<SkillListResponse>(
+    `${API_BASE}/skills/refresh${skillQuery(workspaceId)}`,
+    { method: 'POST' },
+  );
+}
+
+export function updateSkill(
+  skillId: string,
+  data: { policy?: SkillInvocationPolicy; trusted?: boolean },
+  workspaceId?: string,
+) {
+  return agentRequest<SkillDetail>(
+    `${API_BASE}/skills/${encodeURIComponent(skillId)}${skillQuery(workspaceId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    },
+  );
+}
+
+export function deleteSkill(skillId: string, workspaceId?: string) {
+  return agentRequest<void>(
+    `${API_BASE}/skills/${encodeURIComponent(skillId)}${skillQuery(workspaceId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function discoverSkills(sourceDir: string, workspaceId?: string) {
+  return agentRequest<SkillDiscoverResponse>(`${API_BASE}/skills/discover`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source_dir: sourceDir, workspace_id: workspaceId }),
+  });
+}
+
+export function importSkills(data: {
+  candidate_ids: string[];
+  scope: 'global' | 'project';
+  workspace_id?: string;
+  overwrite?: boolean;
+}) {
+  return agentRequest<{ results: SkillImportResult[] }>(`${API_BASE}/skills/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+export function getSkillFile(skillId: string, path: string, workspaceId?: string) {
+  return agentRequest<{
+    skill_id: string;
+    name: string;
+    path: string;
+    content: string;
+    hash: string;
+    base_directory: string;
+  }>(
+    `${API_BASE}/skills/${encodeURIComponent(skillId)}/file${skillQuery(workspaceId, { path })}`,
+  );
 }
 
 export function getAgentRun(workspaceId: string, runId: string) {

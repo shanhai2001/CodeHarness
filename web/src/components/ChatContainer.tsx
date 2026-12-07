@@ -1,14 +1,14 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown } from 'lucide-react';
+import { ArrowUp, Mic, Square, Compass, Code2, Plus, Clipboard, Folder, ArrowDown, Puzzle, X } from 'lucide-react';
 import { useAppStore } from '../store';
 import { useSessionMessages } from '../hooks/useApi';
 import { useAgentConversation } from '../hooks/useAgentConversation';
-import { getModelOptions } from '../services/api';
+import { getModelOptions, getSkills } from '../services/api';
 import MessageList from './MessageList';
 import QuestionDialog from './QuestionDialog';
 import ComposerSettings from './ComposerSettings';
-import type { AgentMode, Message, ReasoningEffort } from '../types';
+import type { AgentMode, Message, ReasoningEffort, SkillSummary } from '../types';
 
 interface SpeechResultEvent extends Event {
   results: ArrayLike<{ isFinal: boolean; [index: number]: { transcript: string } }>;
@@ -42,6 +42,9 @@ export default function ChatContainer() {
   const [isListening, setIsListening] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const [showScrollButton, setShowScrollButton] = useState(false);
+  const [selectedSkills, setSelectedSkills] = useState<SkillSummary[]>([]);
+  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
 
   // Use ref to track user scroll intent, avoiding race conditions from state updates
   const userScrolledAwayRef = useRef(false);
@@ -86,6 +89,11 @@ export default function ChatContainer() {
     isLoading,
     setError,
   } = useAppStore();
+  const skillOptions = useQuery({
+    queryKey: ['skill-options', currentWorkspace?.id || '-'],
+    queryFn: () => getSkills(currentWorkspace?.id, { availableOnly: true }),
+    staleTime: 30000,
+  });
 
   const draftKey = `${currentWorkspace?.id || '-'}:${currentSession?.id || ''}`;
   const input = drafts[draftKey] || '';
@@ -165,6 +173,9 @@ export default function ChatContainer() {
     setIsListening(false);
     setContextMenuOpen(false);
     setShowScrollButton(false);
+    setSelectedSkills([]);
+    setSlashMenuOpen(false);
+    setSlashIndex(0);
 
     // Reset scroll state when switching sessions
     userScrolledAwayRef.current = false;
@@ -216,8 +227,39 @@ export default function ChatContainer() {
     event.preventDefault();
     const message = input.trim();
     if (!message || isLoading) return;
-    const started = await agent.begin(message, currentWorkspace ? mode : 'read-only', model || undefined, effort || null);
-    if (started) setInput('');
+    const started = await agent.begin(
+      message,
+      currentWorkspace ? mode : 'read-only',
+      model || undefined,
+      effort || null,
+      selectedSkills.map((skill) => skill.id),
+    );
+    if (started) {
+      setInput('');
+      setSelectedSkills([]);
+      setSlashMenuOpen(false);
+    }
+  };
+
+  const slashCommand = /^\/[a-z0-9-]*$/i.test(input);
+  const slashQuery = slashCommand ? input.slice(1) : '';
+  const slashMatches = useMemo(() => {
+    const skills = skillOptions.data?.items || [];
+    const needle = slashQuery.toLocaleLowerCase();
+    return skills
+      .filter((skill) => !needle || `${skill.name} ${skill.description}`.toLocaleLowerCase().includes(needle))
+      .slice(0, 8);
+  }, [skillOptions.data?.items, slashQuery]);
+  const slashVisible = slashMenuOpen && slashCommand;
+
+  const chooseSkill = (skill: SkillSummary) => {
+    setSelectedSkills((current) => (
+      current.some((item) => item.id === skill.id) ? current : [...current, skill]
+    ));
+    setInput('');
+    setSlashMenuOpen(false);
+    setSlashIndex(0);
+    requestAnimationFrame(() => inputRef.current?.focus());
   };
 
   const liveMessage: Message | null = agent.streamText || agent.processSteps.length > 0 ? {
@@ -297,12 +339,82 @@ export default function ChatContainer() {
       <div className={`px-4 pb-5 pt-2 shrink-0${emptyConversation ? (currentWorkspace ? ' relative top-[12px]' : ' relative -top-[52px]') : ''}`}>
         <div className="max-w-[768px] mx-auto">
         {!emptyConversation && <p className="text-center text-xs text-[#999] mb-2">CodeHarness 可能会出错。请核查重要信息。</p>}
-        <form onSubmit={handleSubmit} className="rounded-[24px] border border-[#e8e8e8] bg-white px-3 pt-2 pb-2 shadow-[0_2px_12px_rgba(0,0,0,0.06)]">
+        <form onSubmit={handleSubmit} className="relative rounded-[24px] border border-[#e8e8e8] bg-white px-3 pt-2 pb-2 shadow-[0_2px_12px_rgba(0,0,0,0.06)]">
+          {slashVisible && (
+            <div
+              id="skill-command-menu"
+              role="listbox"
+              aria-label="Skills"
+              className="absolute bottom-full left-0 right-0 z-20 mb-2 max-h-[320px] overflow-y-auto rounded-2xl border border-[#e5e5e1] bg-white p-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.16)]"
+            >
+              <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#999]">Skills</div>
+              {skillOptions.isLoading ? (
+                <div className="px-3 py-3 text-sm text-[#888]">正在加载 Skills…</div>
+              ) : slashMatches.length ? slashMatches.map((skill, index) => (
+                <button
+                  key={skill.id}
+                  type="button"
+                  role="option"
+                  aria-selected={slashIndex === index}
+                  onMouseEnter={() => setSlashIndex(index)}
+                  onClick={() => chooseSkill(skill)}
+                  className={`flex w-full items-start gap-3 rounded-xl px-3 py-2 text-left ${slashIndex === index ? 'bg-[#f1f1ee]' : 'hover:bg-[#f7f7f5]'}`}
+                >
+                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#ecece8] text-[#555]"><Puzzle size={14} /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{skill.name}</span>
+                    <span className="mt-0.5 block truncate text-xs text-[#777]">{skill.description}</span>
+                  </span>
+                  <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] text-[#777] ring-1 ring-[#e4e4e0]">{skill.policy === 'auto' ? '自动可用' : '手动'}</span>
+                </button>
+              )) : (
+                <div className="px-3 py-3 text-sm text-[#888]">
+                  {skillOptions.data?.items.length ? '没有匹配的 Skill' : '没有已信任且可用的 Skill。可先在设置中导入并确认信任。'}
+                </div>
+              )}
+              <div className="mt-1 border-t border-[#eeeeeb] px-3 py-2 text-[11px] text-[#999]">↑↓ 选择 · Enter 添加 · Esc 关闭</div>
+            </div>
+          )}
+          {selectedSkills.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-1 pt-1">
+              {selectedSkills.map((skill) => (
+                <span key={skill.id} className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#eef0f4] px-2.5 py-1 text-xs font-medium text-[#3e526a]">
+                  <Puzzle size={12} aria-hidden="true" />
+                  <span className="truncate">{skill.name}</span>
+                  <button type="button" aria-label={`移除 ${skill.name}`} onClick={() => setSelectedSkills((current) => current.filter((item) => item.id !== skill.id))} className="rounded-full p-0.5 hover:bg-black/10"><X size={12} /></button>
+                </span>
+              ))}
+            </div>
+          )}
           <textarea
             ref={inputRef}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              const value = e.target.value;
+              setInput(value);
+              const commandMode = /^\/[a-z0-9-]*$/i.test(value);
+              setSlashMenuOpen(commandMode);
+              if (commandMode) setSlashIndex(0);
+            }}
             onKeyDown={(event) => {
+              if (slashVisible && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && slashMatches.length) {
+                event.preventDefault();
+                const next = event.key === 'ArrowDown'
+                  ? (slashIndex + 1) % slashMatches.length
+                  : (slashIndex <= 0 ? slashMatches.length - 1 : slashIndex - 1);
+                setSlashIndex(next);
+                return;
+              }
+              if (slashVisible && event.key === 'Escape') {
+                event.preventDefault();
+                setSlashMenuOpen(false);
+                return;
+              }
+              if (slashVisible && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && slashMatches.length) {
+                event.preventDefault();
+                chooseSkill(slashMatches[Math.min(slashIndex, slashMatches.length - 1)]);
+                return;
+              }
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 event.currentTarget.form?.requestSubmit();
@@ -312,6 +424,8 @@ export default function ChatContainer() {
             placeholder="询问 CodeHarness"
             disabled={isLoading}
             aria-label="Message"
+            aria-controls={slashVisible ? 'skill-command-menu' : undefined}
+            aria-expanded={slashVisible}
             className="block w-full min-w-0 px-2 py-3 bg-transparent outline-none text-[15px] leading-6 placeholder:text-[#999] disabled:cursor-not-allowed resize-none max-h-48"
           />
           <div className="flex min-w-0 flex-wrap items-center gap-1">

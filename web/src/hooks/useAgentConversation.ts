@@ -254,7 +254,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     return () => { alive = false; source?.close(); if (retry) clearTimeout(retry); };
   }, [tracked, epoch, queryClient, setError, setIsLoading, resetStream, commitStreamToProcess]);
 
-  const begin = useCallback(async (message: string, mode: AgentMode, modelId?: string, reasoningEffort: ReasoningEffort | null = null) => {
+  const begin = useCallback(async (message: string, mode: AgentMode, modelId?: string, reasoningEffort: ReasoningEffort | null = null, skillIds: string[] = []) => {
     if (starting.current || useAppStore.getState().isLoading) return;
     starting.current = true;
     setIsLoading(true);
@@ -264,7 +264,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     const runId = crypto.randomUUID();
     remember({ workspaceId, runId });
     try {
-      const run = await startAgentRun(workspaceId, { run_id: runId, user_message: message, session_id: sessionId || undefined, permission_mode: mode, model_id: modelId, reasoning_effort: reasoningEffort });
+      const run = await startAgentRun(workspaceId, { run_id: runId, user_message: message, session_id: sessionId || undefined, permission_mode: mode, model_id: modelId, reasoning_effort: reasoningEffort, skill_ids: skillIds });
       if (!current(workspaceId, sessionId)) return;
       const state = useAppStore.getState();
       state.addMessage({ id: `${runId}-user`, role: 'user', content: message, timestamp: new Date().toISOString() });

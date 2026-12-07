@@ -1,5 +1,21 @@
 # CodeHarness 开发进度
 
+## Agent Skills 接入（2026-12-07）
+- 工作包：按 `docs/v3/skills_design.md` 接入 Agent Skills 开放规范，复用现有 Agent Loop、工具权限、Workspace 和会话状态。
+- 已完成：新增 `src/codeharness/skills/` 标准 Skill 解析、发现、冲突解析、mtime 缓存、信任与调用策略、激活快照、受控资源读取和本地导入；拒绝符号链接、特殊文件、越界路径、超大文件及非法 YAML Frontmatter。
+- 已完成：Runtime 支持手动 `skill_ids`、自动 `load_skill`、`skill://<name>/<path>` 只读资源、任务级去重、上下文压缩后按快照恢复；文件变化后当前任务继续使用已加载正文，但资源访问和后续新任务要求重新确认信任；禁用、撤销信任或移除会在后续模型调用边界移除激活状态。
+- 已完成：聊天运行记录保存所选 `skill_ids`，API 启动和重试时按当前工作空间重新校验；旧数据库自动补齐 `agent_runs.skill_ids` 列。CLI Runtime 同样注入 Skills 和受控资源读取。
+- 已完成：新增 `/api/skills` 列表、详情、刷新、发现、导入、信任/策略更新、受控移除、资源列表与预览接口。
+- 已完成：设置页新增 `Skills` 分类，支持搜索、作用域筛选、刷新、本地目录扫描与导入、详情、版本/许可证/兼容性、信任确认、调用策略、Markdown 与资源预览、受管移除；聊天输入 `/` 支持搜索、键盘选择、多 Skill 标签，并在请求中提交结构化 Skill ID。
+- 验证：Skills 相关定向测试 `113 passed`（含 API、运行时、导入回滚、路径穿越、压缩恢复）；浏览器验收后补充修复的定向测试 `25 passed`；Ruff 对本次修改文件通过；`compileall` 与 `git diff --check` 通过；前端 `type-check`、`lint`、生产构建通过。
+- 浏览器验收：Chrome 实测设置页 Skills 列表、作用域筛选、从 `/private/tmp` 本地目录扫描和全局导入、待确认状态、版本/许可证/兼容性、`SKILL.md` 与 `references/checklist.md` 预览、确认信任、自动/仅手动策略切换；未信任时 `/` 菜单明确显示无可用 Skill，信任后菜单出现 `code-review-demo`，键盘 ↓/Enter 添加标签并成功发送。手动调用回答包含 `SKILL_E2E_OK`。在 CodeHarness 工作空间内发送匹配描述的任务，自动调用 `load_skill` 后 `read_file` 成功读取 `skill://code-review-demo/references/checklist.md`，回答按该清单逐项审查并包含 `SKILL_E2E_OK`；浏览器控制台无错误。
+- 浏览器验收中发现并修复：全局 Skill 的内部 ID 被错误混入当前工作空间 ID，导致管理页确认信任的是 `skill_a5f7...`，工作空间运行时解析成另一 ID 并误报“尚未确认信任”；现全局 ID 跨工作空间稳定。`load_skill` 的模型可见结果补充明确的 `skill://<name>/<path>` 只读资源地址和 `read_file` 使用提示；已注册的只读工具 `read_tool_result` 补入授权白名单。均已增加回归测试。
+- 全量后端：`474 passed, 1 skipped, 2 failed`。两项失败仍是既有 `test_oversized_input_fails_before_model` 和 `test_large_history_fails_instead_of_discarding`，原因是当前环境 `tiktoken` 对 32,000 个 `x` 的估算未达到测试预期上限；本次未修改分词器和该测试。
+- 未验证：导入同名替换回滚、390px 窄屏和真实第三方 Skill 的人工浏览器检查。
+- 限制：模型调用边界会强制刷新 Registry 以重新计算内容摘要，Skill 数量或资源很多时存在性能开销；本期不提供在线安装、版本管理、Skill 编辑器和独立 Skill 监控；当前前端没有既有系统斜杠命令，因此未实现 `/skill <name>` 冲突显式选择语法。
+- 清理：验收结束后已通过 Skills 管理 API 移除全局测试 Skill `code-review-demo`，并删除临时源目录 `/private/tmp/codeharness-skills-e2e`；运行时列表和 `skills.json` 均无残留。
+- 下一步：等待用户确认提交/合并和推送；这些操作均需用户明确授权。
+
 ## 仓库清理与 MLflow 文档归档（2026-12-07）
 - 工作包：整理当前未提交文件，忽略本地 MLflow 运行数据，修正接入设计稿的路径和状态说明。
 - 已完成：`.gitignore` 新增 `mlruns/`；`docs/v3/mlflow_integration.md` 标注为接入前设计稿，并指向当前实现文档 `docs/v3/observability_ui_design.md`；未将 Trace 运行产物纳入 Git。

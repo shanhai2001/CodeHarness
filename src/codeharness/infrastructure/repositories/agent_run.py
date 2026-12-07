@@ -22,6 +22,7 @@ class AgentRunRepository:
         reasoning_effort: str | None = None,
         omit_temperature: bool = False,
         provider_config_id: str | None = None,
+        skill_ids: list[str] | None = None,
     ) -> None:
         if mode not in (PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE):
             raise ValueError("Unsupported agent permission mode")
@@ -33,6 +34,7 @@ class AgentRunRepository:
                 provider_config_id=provider_config_id,
                 reasoning_effort=reasoning_effort,
                 omit_temperature=omit_temperature,
+                skill_ids=json.dumps(skill_ids or [], ensure_ascii=False),
             )
         )
         await self._session.flush()
@@ -49,6 +51,18 @@ class AgentRunRepository:
             row.omit_temperature,
             row.provider_config_id,
         ) if row else (None, None, False, None)
+
+    async def skill_ids(self, run_id: str) -> list[str]:
+        value = await self._session.scalar(
+            select(AgentRunTable.skill_ids).where(AgentRunTable.run_id == run_id)
+        )
+        if not value:
+            return []
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+        return [item for item in parsed if isinstance(item, str)] if isinstance(parsed, list) else []
 
     async def has_active_model_configuration(self, model_config_ids: list[str]) -> bool:
         """Return whether an unfinished run uses one of the model configurations."""

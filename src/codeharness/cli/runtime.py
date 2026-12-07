@@ -51,6 +51,7 @@ from codeharness.infrastructure.repositories.durable_tool_execution import (
 )
 from codeharness.mcp import McpClientManager, McpServerConfig, McpTransportType
 from codeharness.observability import lifecycle as observability_lifecycle
+from codeharness.skills.service import SkillManager
 from codeharness.workspace.builtin_tools import AskUserTool, create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
 from codeharness.workspace.tools import ToolRegistry
@@ -298,8 +299,15 @@ async def open_cli_runtime(
             registry.register(AskUserTool())
             result_store = ToolResultStore(data_dir)
             registry.register(ReadToolResultTool(result_store))
+            skill_service = SkillManager(data_dir).service(
+                workspace.id,
+                workspace_path,
+            )
             for tool in create_builtin_tools(
-                FileSystem(workspace_path),
+                FileSystem(
+                    workspace_path,
+                    skill_resource_reader=skill_service.skill_read_resolver(),
+                ),
                 allow_shell=allow_shell,
             ):
                 if tool_allowlist is not None and tool.name not in tool_allowlist:
@@ -364,6 +372,7 @@ async def open_cli_runtime(
                 memory_job_repo=MemoryJobRepository(db_session),
                 hook_registry=hook_registry,
                 mcp_manager=mcp_manager,
+                skill_service=skill_service,
             )
             memory_worker = MemoryExtractionWorker(
                 session_factory=database.session_factory,
