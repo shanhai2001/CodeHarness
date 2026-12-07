@@ -257,12 +257,16 @@ def test_session_messages_isolated_by_session(tmp_path):
         mock_run_repo = MagicMock()
         mock_run_repo.list_by_session = list_by_session
 
+        mock_agent_run_repo = MagicMock()
+        mock_agent_run_repo.events_for_runs = AsyncMock(return_value={})
+
         mock_db.get_session = MagicMock()
         mock_db.get_session.return_value.__aenter__ = AsyncMock(return_value=mock_session_obj)
         mock_db.get_session.return_value.__aexit__ = AsyncMock(return_value=False)
 
         with patch("codeharness.api.server.SessionRepository", return_value=mock_session_repo), \
-             patch("codeharness.api.server.RunRepository", return_value=mock_run_repo):
+             patch("codeharness.api.server.RunRepository", return_value=mock_run_repo), \
+             patch("codeharness.api.server.AgentRunRepository", return_value=mock_agent_run_repo):
 
             client = TestClient(app)
 

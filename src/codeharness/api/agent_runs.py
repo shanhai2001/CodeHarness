@@ -309,12 +309,18 @@ def make_agent_router(
         bus = EventBus()
         service = None
         queue: asyncio.Queue = asyncio.Queue()
-        for kind in (EventType.MODEL_STARTED, EventType.MODEL_STREAM_CHUNK, EventType.TOOL_STARTED,
-                     EventType.TOOL_COMPLETED, EventType.TOOL_FAILED):
+        for kind in (EventType.MODEL_STARTED, EventType.MODEL_COMPLETED, EventType.MODEL_STREAM_CHUNK,
+                     EventType.TOOL_STARTED, EventType.TOOL_COMPLETED, EventType.TOOL_FAILED):
             def capture(event, kind=kind):
                 # Tool arguments and results can contain sensitive project content.
-                data = {"text": event.data.get("text", "")} if kind == EventType.MODEL_STREAM_CHUNK else (
-                    {"tool": event.data.get("tool", "")} if kind in (EventType.TOOL_STARTED, EventType.TOOL_COMPLETED, EventType.TOOL_FAILED) else {})
+                if kind == EventType.MODEL_STREAM_CHUNK:
+                    data = {"text": event.data.get("text", "")}
+                elif kind == EventType.MODEL_COMPLETED:
+                    data = {"tool_calls": event.data.get("tool_calls", 0)}
+                elif kind in (EventType.TOOL_STARTED, EventType.TOOL_COMPLETED, EventType.TOOL_FAILED):
+                    data = {"tool": event.data.get("tool", "")}
+                else:
+                    data = {}
                 queue.put_nowait((kind.value, data))
             bus.subscribe(kind, capture)
 

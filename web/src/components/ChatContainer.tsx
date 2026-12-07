@@ -141,7 +141,7 @@ export default function ChatContainer() {
     if (shouldAutoScrollRef.current) {
       scrollToBottom(false);
     }
-  }, [messages, agent.streamText, scrollToBottom]);
+  }, [messages, agent.streamText, agent.processSteps, scrollToBottom]);
 
   useEffect(() => {
     const textarea = inputRef.current;
@@ -220,8 +220,13 @@ export default function ChatContainer() {
     if (started) setInput('');
   };
 
-  const streamingMessage: Message | null = agent.streamText ? {
-    id: 'agent-stream', role: 'assistant', content: agent.streamText, timestamp: new Date().toISOString(),
+  const liveMessage: Message | null = agent.streamText || agent.processSteps.length > 0 ? {
+    id: 'agent-stream',
+    role: 'assistant',
+    content: agent.streamText,
+    timestamp: new Date().toISOString(),
+    process_steps: agent.processSteps,
+    streaming: true,
   } : null;
 
   return (
@@ -267,7 +272,7 @@ export default function ChatContainer() {
           <div className="max-w-[768px] mx-auto pt-8 text-sm text-gray-500">正在加载会话…</div>
         ) : (
           <>
-            <div className="max-w-[768px] mx-auto pt-8"><MessageList messages={streamingMessage ? [...messages, streamingMessage] : messages} /><div ref={messagesEndRef} /></div>
+            <div className="max-w-[768px] mx-auto pt-8"><MessageList messages={liveMessage ? [...messages, liveMessage] : messages} /><div ref={messagesEndRef} /></div>
             {showScrollButton && (
               <div className="sticky bottom-4 left-0 right-0 flex justify-center pointer-events-none">
                 <button

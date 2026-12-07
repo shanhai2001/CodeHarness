@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../store';
 import { ApiError, answerAgentQuestion, cancelAgentRun, getActiveAgentRun, getAgentRun, getSessionMessages, getWorkspace, recoverAgentRun, startAgentRun } from '../services/api';
-import type { AgentMode, AgentQuestion, ReasoningEffort } from '../types';
+import type { AgentMode, AgentQuestion, ProcessStep, ReasoningEffort } from '../types';
 
 type Tracked = { workspaceId: string; sessionId: string; runId: string };
 type Pending = { workspaceId: string; runId: string };
@@ -42,6 +42,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
   const [tracked, setTracked] = useState<Tracked | null>(null);
   const [question, setQuestion] = useState<AgentQuestion | null>(null);
   const [streamText, setStreamText] = useState('');
+  const [processSteps, setProcessSteps] = useState<ProcessStep[]>([]);
   const [unknown, setUnknown] = useState(false);
   const [runMode, setRunMode] = useState<AgentMode | null>(null);
   const [runModel, setRunModel] = useState<string | null>(null);
@@ -50,8 +51,29 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
   const [answerPending, setAnswerPending] = useState(false);
   const [epoch, setEpoch] = useState(0);
   const cursor = useRef(0);
+  const streamTextRef = useRef('');
   const starting = useRef(false);
   const answering = useRef(false);
+
+  const resetStream = useCallback(() => {
+    streamTextRef.current = '';
+    setStreamText('');
+  }, []);
+
+  const commitStreamToProcess = useCallback((id: string) => {
+    const content = streamTextRef.current;
+    if (!content.trim()) {
+      resetStream();
+      return;
+    }
+    streamTextRef.current = '';
+    setStreamText('');
+    setProcessSteps((steps) => (
+      steps.some((step) => step.id === id)
+        ? steps
+        : [...steps, { id, kind: 'model', content, tool: null, status: 'completed' }]
+    ));
+  }, [resetStream]);
 
   // Restore a run whose start response may have been lost, without re-sending it.
   useEffect(() => {
@@ -80,7 +102,8 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     setTracked(null);
     setQuestion(null);
     setAnswerError(null);
-    setStreamText('');
+    resetStream();
+    setProcessSteps([]);
     setUnknown(false);
     setRunMode(null);
     setRunModel(null);
@@ -101,7 +124,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
       setError('无法确认此会话是否有正在运行的任务，请检查连接后重试。');
     });
     return () => { alive = false; };
-  }, [workspaceId, sessionId, setIsLoading, setError]);
+  }, [workspaceId, sessionId, setIsLoading, setError, resetStream]);
 
   useEffect(() => {
     if (!tracked || !current(tracked.workspaceId, tracked.sessionId)) return;
@@ -128,7 +151,8 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
           const messages = await getSessionMessages(tracked.workspaceId, tracked.sessionId);
           if (!alive || !current(tracked.workspaceId, tracked.sessionId)) return;
           useAppStore.getState().setMessages(messages);
-          setStreamText('');
+          resetStream();
+          setProcessSteps([]);
           setQuestion(null);
           setIsLoading(false);
           setUnknown(false);
@@ -163,11 +187,58 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
       source.onmessage = (event) => {
         if (!alive || !current(tracked.workspaceId, tracked.sessionId)) return;
         try {
-          const item = JSON.parse(event.data) as { sequence?: number; type: string; data: { text?: string } };
+          const item = JSON.parse(event.data) as {
+            sequence?: number;
+            type: string;
+            data: { text?: string; tool?: string; tool_calls?: number };
+          };
           if (item.sequence && item.sequence <= cursor.current) return;
           if (item.sequence) cursor.current = item.sequence;
-          if (item.type === 'model.started') setStreamText('');
-          if (item.type === 'model.stream.chunk') setStreamText((value) => value + (item.data.text || ''));
+          if (item.type === 'model.started') {
+            commitStreamToProcess(`model-${item.sequence || Date.now()}`);
+            setProcessSteps((steps) => steps.map((step) => (
+              step.kind === 'tool' && step.status === 'running'
+                ? { ...step, status: 'completed' }
+                : step
+            )));
+          }
+          if (item.type === 'model.stream.chunk') {
+            streamTextRef.current += item.data.text || '';
+            setStreamText(streamTextRef.current);
+          }
+          if (item.type === 'model.completed' && (item.data.tool_calls || 0) > 0) {
+            commitStreamToProcess(`model-${item.sequence || Date.now()}`);
+          }
+          if (item.type === 'tool.started') {
+            commitStreamToProcess(`model-${item.sequence || Date.now()}`);
+            setProcessSteps((steps) => {
+              if (steps.some((step) => step.id === `tool-${item.sequence}`)) return steps;
+              const running = [...steps].reverse().find(
+                (step) => step.kind === 'tool' && step.status === 'running',
+              );
+              if (running?.tool === (item.data.tool || '工具')) return steps;
+              return [...steps, {
+                id: `tool-${item.sequence}`,
+                kind: 'tool',
+                content: null,
+                tool: item.data.tool || '工具',
+                status: 'running',
+              }];
+            });
+          }
+          if (item.type === 'tool.completed' || item.type === 'tool.failed') {
+            const status = item.type === 'tool.completed' ? 'completed' : 'failed';
+            setProcessSteps((steps) => {
+              const reverseIndex = [...steps].reverse().findIndex(
+                (step) => step.kind === 'tool' && step.status === 'running',
+              );
+              if (reverseIndex === -1) return steps;
+              const index = steps.length - 1 - reverseIndex;
+              return steps.map((step, stepIndex) => (
+                stepIndex === index ? { ...step, status } : step
+              ));
+            });
+          }
           if (item.type === 'run.status' || item.type === 'snapshot') {
             source?.close(); source = null;
             void refresh();
@@ -181,13 +252,15 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     };
     void refresh();
     return () => { alive = false; source?.close(); if (retry) clearTimeout(retry); };
-  }, [tracked, epoch, queryClient, setError, setIsLoading]);
+  }, [tracked, epoch, queryClient, setError, setIsLoading, resetStream, commitStreamToProcess]);
 
   const begin = useCallback(async (message: string, mode: AgentMode, modelId?: string, reasoningEffort: ReasoningEffort | null = null) => {
     if (starting.current || useAppStore.getState().isLoading) return;
     starting.current = true;
     setIsLoading(true);
     setError(null);
+    resetStream();
+    setProcessSteps([]);
     const runId = crypto.randomUUID();
     remember({ workspaceId, runId });
     try {
@@ -221,7 +294,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
       starting.current = false;
       if (!current(workspaceId, sessionId) && !useAppStore.getState().currentSession) setIsLoading(false);
     }
-  }, [workspaceId, sessionId, queryClient, setError, setIsLoading]);
+  }, [workspaceId, sessionId, queryClient, setError, setIsLoading, resetStream]);
 
   const answer = useCallback(async (value: string | string[]) => {
     if (!tracked || answering.current) return;
@@ -300,5 +373,5 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     }
   }, [tracked, setError]);
 
-  return { begin, answer, cancel, question, answerError, answerPending, streamText, unknown, tracked, runMode, runModel, runEffort, check, recover };
+  return { begin, answer, cancel, question, answerError, answerPending, streamText, processSteps, unknown, tracked, runMode, runModel, runEffort, check, recover };
 }

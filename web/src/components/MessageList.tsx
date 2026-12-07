@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { Check, Copy, Volume2, Square, Share, MoreHorizontal } from 'lucide-react';
 import { isValidElement, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import ProcessPanel from './ProcessPanel';
 
 interface MessageListProps {
   messages: Message[];
@@ -241,10 +242,30 @@ export default function MessageList({ messages }: MessageListProps) {
             {message.role === 'user' ? (
               <div className="text-[15px] whitespace-pre-wrap break-words">{message.content}</div>
             ) : (
-              <div className="message-content break-words"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-                pre: CodeBlock,
-                table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
-              }}>{message.content}</ReactMarkdown></div>
+              <>
+                {message.role === 'assistant' && message.process_steps && message.process_steps.length > 0 && (
+                  <ProcessPanel
+                    steps={message.process_steps}
+                    streaming={message.streaming}
+                  />
+                )}
+                {message.role === 'assistant' && message.process_steps && message.process_steps.length > 0 && message.content && (
+                  <div className="mb-2 mt-5 text-xs font-medium tracking-wide text-[#8f8f8f]">
+                    回答
+                  </div>
+                )}
+                {message.content && (
+                  <div className={`message-content break-words ${message.process_steps?.length ? 'mt-1' : ''}`}>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+                      pre: CodeBlock,
+                      table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
+                    }}>{message.content}</ReactMarkdown>
+                  </div>
+                )}
+                {message.streaming && message.process_steps && message.process_steps.length > 0 && !message.content && (
+                  <div className="mt-5 text-sm text-[#8f8f8f]">正在继续处理…</div>
+                )}
+              </>
             )}
             {message.tool_calls && message.tool_calls.length > 0 && (
               <div className="mt-2 text-sm opacity-75">
@@ -256,7 +277,7 @@ export default function MessageList({ messages }: MessageListProps) {
                 ))}
               </div>
             )}
-            {message.role === 'assistant' && (
+            {message.role === 'assistant' && message.content && !message.streaming && (
               <div className="mt-3 flex items-center gap-2 text-[#8f8f8f]">
                 <button type="button" onClick={() => copyMessage(message)} aria-label={copiedId === message.id ? '已复制' : '复制消息'} title={copiedId === message.id ? '已复制' : '复制'} className="p-1 rounded-md hover:bg-[#ededed] hover:text-[#171717]">
                   {copiedId === message.id ? <Check size={16} /> : <Copy size={16} />}

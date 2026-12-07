@@ -35,6 +35,9 @@ async def test_mode_and_events_survive_independent_sessions(tmp_path):
             assert [e["sequence"] for e in events] == [1, 2]
             assert {e["data"]["text"] for e in events} == {"one", "two"}
             assert len(await repo.events_after("r", 1)) == 1
+            grouped = await repo.events_for_runs(["r", "missing"])
+            assert len(grouped["r"]) == 2
+            assert grouped["missing"] == []
             assert await repo.claim_new("r")
             assert not await repo.claim_new("r")
     finally:

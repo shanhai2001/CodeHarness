@@ -114,3 +114,25 @@ class AgentRunRepository:
         rows = (await self._session.scalars(select(EventTable).where(EventTable.run_id == run_id, EventTable.sequence > sequence)
                                            .order_by(EventTable.sequence))).all()
         return [{"sequence": row.sequence, "type": row.type, "data": json.loads(row.data)} for row in rows]
+
+    async def events_for_runs(self, run_ids: list[str]) -> dict[str, list[dict]]:
+        """Return ordered execution events grouped by run ID."""
+        if not run_ids:
+            return {}
+        rows = (
+            await self._session.scalars(
+                select(EventTable)
+                .where(EventTable.run_id.in_(run_ids))
+                .order_by(EventTable.run_id, EventTable.sequence)
+            )
+        ).all()
+        grouped: dict[str, list[dict]] = {run_id: [] for run_id in run_ids}
+        for row in rows:
+            grouped[row.run_id].append(
+                {
+                    "sequence": row.sequence,
+                    "type": row.type,
+                    "data": json.loads(row.data),
+                }
+            )
+        return grouped

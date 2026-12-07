@@ -21,6 +21,16 @@ export interface Message {
   timestamp: string;
   tool_calls?: ToolCall[];
   tool_results?: ToolResult[];
+  process_steps?: ProcessStep[];
+  streaming?: boolean;
+}
+
+export interface ProcessStep {
+  id: string;
+  kind: 'model' | 'tool';
+  content: string | null;
+  tool: string | null;
+  status: 'running' | 'completed' | 'failed';
 }
 
 export interface ToolCall {

@@ -319,6 +319,27 @@ async def test_web_question_resume_stream_and_read_only(tmp_path):
                 assert active.json()["run_id"] is None
                 latest = await client.get(f"/api/workspaces/{wid}/sessions/{done['session_id']}/active-agent-run?include_latest=true")
                 assert latest.json()["run_id"] == run_id
+                history = (
+                    await client.get(
+                        f"/api/workspaces/{wid}/sessions/{done['session_id']}/messages"
+                    )
+                ).json()
+                assistant = next(
+                    item for item in history
+                    if item["role"] == "assistant" and item["content"] == "Done"
+                )
+                tool_steps = [
+                    step for step in assistant["process_steps"]
+                    if step["kind"] == "tool"
+                ]
+                assert [step["tool"] for step in tool_steps] == [
+                    "ask_user",
+                    "write_file",
+                ]
+                assert [step["status"] for step in tool_steps] == [
+                    "completed",
+                    "failed",
+                ]
     finally:
         await db.close()
 

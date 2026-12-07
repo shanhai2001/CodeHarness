@@ -5,7 +5,7 @@ import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query
@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
 from codeharness.agent.model import ModelMessage, ModelProvider
+from codeharness.agent.process import build_process_steps
 from codeharness.agent.provider_service import create_runtime_provider
 from codeharness.context.extraction import MemoryExtractionWorker
 from codeharness.context.mem0_adapter import close_mem0_adapters
@@ -96,11 +97,22 @@ class ArchiveWorkspaceRequest(BaseModel):
     archived: bool
 
 
+class ProcessStepResponse(BaseModel):
+    """One visible step that preceded the final assistant answer."""
+
+    id: str
+    kind: Literal["model", "tool"]
+    content: str | None = None
+    tool: str | None = None
+    status: Literal["running", "completed", "failed"]
+
+
 class MessageResponse(BaseModel):
     id: str
     role: str
     content: str
     timestamp: datetime
+    process_steps: list[ProcessStepResponse] = Field(default_factory=list)
 
 
 class ServiceConfig(BaseModel):
@@ -446,12 +458,24 @@ async def list_session_messages(workspace_id: str, session_id: str):
             raise HTTPException(status_code=404, detail="Session not found")
 
         runs = await RunRepository(db_session).list_by_session(session_id)
+        events = await AgentRunRepository(db_session).events_for_runs([run.id for run in runs])
         messages = []
         for run in reversed(runs):
             if run.user_message:
                 messages.append(MessageResponse(id=f"{run.id}-user", role="user", content=run.user_message, timestamp=run.created_at))
             if run.result:
-                messages.append(MessageResponse(id=f"{run.id}-assistant", role="assistant", content=run.result, timestamp=run.updated_at))
+                messages.append(
+                    MessageResponse(
+                        id=f"{run.id}-assistant",
+                        role="assistant",
+                        content=run.result,
+                        timestamp=run.updated_at,
+                        process_steps=build_process_steps(
+                            events.get(run.id, []),
+                            run.result,
+                        ),
+                    )
+                )
         return messages
 
 

@@ -28,6 +28,7 @@ from codeharness.infrastructure.repositories import (
     SessionRepository,
     WorkspaceRepository,
 )
+from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
 
 
 @pytest.fixture
@@ -211,7 +212,13 @@ def test_session_messages_chronological(client):
             MagicMock(id="later", user_message="second", result="answer", created_at=datetime(2024, 1, 2), updated_at=datetime(2024, 1, 2)),
             MagicMock(id="earlier", user_message="first", result=None, created_at=datetime(2024, 1, 1), updated_at=datetime(2024, 1, 1)),
         ])
-        with patch("codeharness.api.server.SessionRepository", return_value=session_repo), patch("codeharness.api.server.RunRepository", return_value=run_repo):
+        agent_run_repo = MagicMock()
+        agent_run_repo.events_for_runs = AsyncMock(return_value={})
+        with (
+            patch("codeharness.api.server.SessionRepository", return_value=session_repo),
+            patch("codeharness.api.server.RunRepository", return_value=run_repo),
+            patch("codeharness.api.server.AgentRunRepository", return_value=agent_run_repo),
+        ):
             response = client.get("/api/workspaces/workspace-id/sessions/session-id/messages")
 
     assert response.status_code == 200
@@ -240,12 +247,41 @@ async def test_session_messages_from_database(tmp_path):
                 created_at=now, updated_at=now,
             ))
             await db_session.commit()
+            await AgentRunRepository(db_session).append_events(
+                "run",
+                [
+                    ("model.started", {}),
+                    ("model.stream.chunk", {"text": "Inspect the file."}),
+                    ("model.completed", {"tool_calls": 1}),
+                    ("tool.started", {"tool": "read_file"}),
+                    ("tool.completed", {"tool": "read_file"}),
+                    ("model.started", {}),
+                    ("model.stream.chunk", {"text": "**Answer**"}),
+                    ("model.completed", {"tool_calls": 0}),
+                ],
+            )
 
         with patch("codeharness.api.server.database", database):
             messages = await list_session_messages("workspace", "session")
 
         assert [(message.role, message.content) for message in messages] == [
             ("user", "Question"), ("assistant", "**Answer**")
+        ]
+        assert [step.model_dump() for step in messages[1].process_steps] == [
+            {
+                "id": "model-2",
+                "kind": "model",
+                "content": "Inspect the file.",
+                "tool": None,
+                "status": "completed",
+            },
+            {
+                "id": "tool-4",
+                "kind": "tool",
+                "content": None,
+                "tool": "read_file",
+                "status": "completed",
+            },
         ]
     finally:
         await database.close()
