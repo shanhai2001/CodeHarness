@@ -9,6 +9,7 @@ import type { Message } from '../types';
 import type {
   AgentMode,
   AgentRun,
+  EmbeddingProbeResult,
   MemoryJob,
   MemoryMetrics,
   MemoryRecord,
@@ -145,6 +146,19 @@ export function updateMemorySettings(data: MemorySettingsMutation) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
+}
+
+export function probeEmbeddingModel(embeddingModelConfigId: string) {
+  return agentRequest<EmbeddingProbeResult>(
+    `${API_BASE}/memory/settings/embedding-probe`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        embedding_model_config_id: embeddingModelConfigId,
+      }),
+    },
+  );
 }
 
 export function getMemories(workspaceId: string) {

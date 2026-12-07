@@ -168,6 +168,12 @@ export interface MemorySettingsMutation {
   user_scope_id?: string;
 }
 
+export interface EmbeddingProbeResult {
+  embedding_model_config_id: string;
+  embedding_dimensions: number;
+  settings: MemorySettings;
+}
+
 export interface MemoryRecord {
   id: string;
   workspace_id: string;

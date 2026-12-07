@@ -11,6 +11,7 @@ from codeharness.context.memory import SensitiveMemoryError
 from codeharness.context.runtime import (
     MemoryConfigurationError,
     build_memory_runtime,
+    detect_embedding_dimensions,
     is_chat_completion_model,
     is_embedding_model,
 )
@@ -31,6 +32,10 @@ class MemorySettingsUpdate(BaseModel):
     embedding_dimensions: int | None = Field(default=None, ge=1, le=8192)
     extraction_model_config_id: str | None = Field(default=None, max_length=200)
     user_scope_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class EmbeddingProbeRequest(BaseModel):
+    embedding_model_config_id: str = Field(min_length=1, max_length=200)
 
 
 class MemoryCreate(BaseModel):
@@ -163,6 +168,29 @@ def make_memory_router(
                     ) from error
             await session.commit()
         return await get_settings()
+
+    @router.post("/settings/embedding-probe")
+    async def probe_embedding(request: EmbeddingProbeRequest):
+        async with database().get_session() as session:
+            try:
+                dimensions = await detect_embedding_dimensions(
+                    session,
+                    Path(get_data_dir()),
+                    request.embedding_model_config_id,
+                )
+            except MemoryConfigurationError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
+        settings = await update_settings(
+            MemorySettingsUpdate(
+                embedding_model_config_id=request.embedding_model_config_id,
+                embedding_dimensions=dimensions,
+            )
+        )
+        return {
+            "embedding_model_config_id": request.embedding_model_config_id,
+            "embedding_dimensions": dimensions,
+            "settings": settings,
+        }
 
     @router.get("")
     async def list_memories(

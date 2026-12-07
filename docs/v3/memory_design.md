@@ -180,7 +180,7 @@ results = memory.search(query, user_id=scope_key, limit=5)
 - Qdrant 使用显式本地持久化路径，不使用 URL 指向独立 Server；记忆历史数据库也使用应用数据目录。
 - LLM 与 Embedding 从已有供应商配置选择，支持可用的 OpenAI-compatible 或其他受支持接口；对自有 Provider 的直接桥接能力需 PoC 验证，不能假定全部可无缝注入。
 - 记忆提取模型默认可跟随当前模型，允许用户选择专用模型；Embedding 单独选择已支持的模型。
-- 记录 Embedding 模型标识及维度，更换模型时建立新索引或执行受控重建，避免不同向量空间混用。
+- Embedding 模型由 Models.dev 元数据筛选；Models.dev 不保证提供实际输出维度，因此用户选定模型后通过 OpenAI 兼容 Embeddings API 发送固定最小输入 `test`，以实际返回向量长度作为维度并持久化。探测失败不保存配置；更换模型、接口地址或实际维度时建立新索引或执行受控重建，避免不同向量空间混用。
 - Qdrant Local 同一路径的并发实例/多 worker 限制需专项测试；初期采用一个拥有该存储的应用进程和共享实例，避免每个请求重新实例化。
 - 核查 Mem0 默认遥测、出站网络、依赖版本及关闭方式；明确用户选择远程模型时记忆内容可能发送给该供应商。
 

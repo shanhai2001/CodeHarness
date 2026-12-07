@@ -19,6 +19,7 @@ import {
   getMemoryJobs,
   getMemoryMetrics,
   getMemorySettings,
+  probeEmbeddingModel,
   rememberMemory,
   retryMemoryJob,
   searchMemories,
@@ -287,6 +288,28 @@ export default function MemorySettingsPanel({
     }
   };
 
+  const detectEmbedding = async (modelId: string) => {
+    setEmbeddingModelId(modelId);
+    setEmbeddingDimensions('');
+    setNotice(null);
+    if (!modelId) return;
+    setBusy('embedding-probe');
+    try {
+      const result = await probeEmbeddingModel(modelId);
+      setEmbeddingDimensions(String(result.embedding_dimensions));
+      setEnabled(result.settings.enabled);
+      await refresh();
+      setNotice({
+        kind: 'success',
+        text: `向量维度已自动检测为 ${result.embedding_dimensions} 并保存`,
+      });
+    } catch (error) {
+      setNotice({ kind: 'error', text: messageFor(error) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const addMemory = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!workspaceId || !content.trim()) return;
@@ -512,7 +535,8 @@ export default function MemorySettingsPanel({
             <select
               id="memory-embedding-model"
               value={embeddingModelId}
-              onChange={(event) => setEmbeddingModelId(event.target.value)}
+              onChange={(event) => void detectEmbedding(event.target.value)}
+              disabled={busy !== null}
               className={fieldClass}
             >
               <option value="">请选择模型</option>
@@ -532,14 +556,41 @@ export default function MemorySettingsPanel({
             </label>
             <input
               id="memory-embedding-dimensions"
-              type="number"
-              min={1}
-              max={8192}
+              type="text"
+              readOnly
               value={embeddingDimensions}
-              placeholder="例如 1024"
-              onChange={(event) => setEmbeddingDimensions(event.target.value)}
-              className={fieldClass}
+              placeholder="选择模型后自动检测"
+              aria-describedby="memory-embedding-detection"
+              className={`${fieldClass} bg-[#f5f5f2] text-[#555]`}
             />
+            <div
+              id="memory-embedding-detection"
+              className="mt-2 flex min-h-5 items-center justify-between gap-2"
+            >
+              <span
+                className={`text-xs leading-5 ${
+                  embeddingDimensions ? 'text-[#315d3d]' : 'text-[#888]'
+                }`}
+              >
+                {busy === 'embedding-probe'
+                  ? '正在调用 Embedding API…'
+                  : embeddingDimensions
+                    ? `自动检测成功，实际输出 ${embeddingDimensions} 维`
+                    : '实际输出维度将在选择模型后写入'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void detectEmbedding(embeddingModelId)}
+                disabled={!embeddingModelId || busy !== null}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-xs text-[#596473] hover:bg-[#eef1f5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <RefreshCw
+                  size={12}
+                  className={busy === 'embedding-probe' ? 'animate-spin' : ''}
+                />
+                重新检测
+              </button>
+            </div>
           </div>
           <div>
             <label htmlFor="memory-extraction-model" className="text-xs font-medium">

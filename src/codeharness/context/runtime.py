@@ -1,7 +1,17 @@
 """Build the database-configured, process-local long-term memory runtime."""
+import math
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    AuthenticationError,
+    RateLimitError,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from codeharness.context.mem0_adapter import (
@@ -103,6 +113,85 @@ async def _resolve_model_connection(
     if provider.auth_type == "bearer" and not stored["api_key"]:
         raise MemoryConfigurationError(f"{provider.name} 尚未配置 API Key")
     return provider, stored["api_key"]
+
+
+async def detect_embedding_dimensions(
+    session: AsyncSession,
+    data_dir: Path,
+    embedding_model_config_id: str,
+) -> int:
+    """Call a configured embedding model with a minimal input and return its
+    actual vector length.
+
+    Models.dev does not expose a stable dimension field for embedding models.
+    A real response is the authoritative source and also verifies credentials,
+    endpoint compatibility and model availability.
+    """
+    model = await ModelConfigurationRepository(session).get(
+        embedding_model_config_id
+    )
+    if model is None or not model.enabled:
+        raise MemoryConfigurationError("所选 Embedding 模型不可用")
+    if not is_embedding_model(model):
+        raise MemoryConfigurationError("所选模型不是 Embedding 模型")
+    provider, api_key = await _resolve_model_connection(
+        session,
+        data_dir,
+        model,
+        purpose="Embedding",
+    )
+    client = AsyncOpenAI(
+        api_key=api_key or "not-needed",
+        base_url=provider.base_url,
+        max_retries=0,
+        timeout=20.0,
+    )
+    try:
+        response = await client.embeddings.create(
+            model=model.model_id,
+            input="test",
+        )
+    except APITimeoutError as error:
+        raise MemoryConfigurationError("Embedding 检测超时，请稍后重试") from error
+    except AuthenticationError as error:
+        raise MemoryConfigurationError(
+            "Embedding 模型认证失败，请检查供应商 API Key"
+        ) from error
+    except RateLimitError as error:
+        raise MemoryConfigurationError(
+            "Embedding 模型请求受到限流，请稍后重试"
+        ) from error
+    except APIConnectionError as error:
+        raise MemoryConfigurationError(
+            "无法连接 Embedding 模型，请检查供应商地址和网络"
+        ) from error
+    except APIStatusError as error:
+        raise MemoryConfigurationError(
+            f"Embedding 检测失败（HTTP {error.status_code}）"
+        ) from error
+    except Exception as error:
+        raise MemoryConfigurationError("Embedding 检测失败") from error
+    finally:
+        with suppress(Exception):
+            await client.close()
+
+    data = getattr(response, "data", None)
+    vector = getattr(data[0], "embedding", None) if isinstance(data, list) and data else None
+    if not isinstance(vector, list) or not vector:
+        raise MemoryConfigurationError("Embedding 模型没有返回有效向量")
+    if not all(
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+        for value in vector
+    ):
+        raise MemoryConfigurationError("Embedding 模型返回的向量格式无效")
+    dimensions = len(vector)
+    if not 1 <= dimensions <= 8192:
+        raise MemoryConfigurationError(
+            f"Embedding 向量维度 {dimensions} 超出支持的 1 到 8192 范围"
+        )
+    return dimensions
 
 
 async def build_memory_runtime(

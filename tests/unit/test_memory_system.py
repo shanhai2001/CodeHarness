@@ -25,6 +25,8 @@ from codeharness.context.memory import MemoryService, SensitiveMemoryError
 from codeharness.context.memory_tools import RememberMemoryTool
 from codeharness.context.offloading import ReadToolResultTool, ToolResultStore
 from codeharness.context.runtime import (
+    MemoryConfigurationError,
+    detect_embedding_dimensions,
     is_chat_completion_model,
     is_embedding_model,
 )
@@ -41,6 +43,7 @@ from codeharness.infrastructure.models import (
     MemoryJobStatus,
     MemoryScope,
     MemoryStatus,
+    ModelProvider,
     PermissionMode,
     Run,
     RunStatus,
@@ -52,6 +55,8 @@ from codeharness.infrastructure.repositories import (
     MemoryJobRepository,
     MemoryRepository,
     MemorySettingsRepository,
+    ModelConfigurationRepository,
+    ProviderRepository,
     RunRepository,
     SessionRepository,
     WorkspaceRepository,
@@ -243,6 +248,140 @@ async def test_memory_settings_api_defaults_to_enabled_without_saved_row(
 
         assert response.status_code == 200
         assert response.json()["enabled"] is True
+        async with db.get_session() as session:
+            row = await session.get(MemorySettingsTable, "default")
+            assert row is None
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_embedding_probe_returns_actual_vector_length(tmp_path: Path):
+    db = Database(tmp_path / "embedding-probe.db")
+    await db.initialize()
+    now = datetime.utcnow()
+    client = SimpleNamespace(
+        embeddings=SimpleNamespace(
+            create=AsyncMock(
+                return_value=SimpleNamespace(
+                    data=[SimpleNamespace(embedding=[0.25] * 1536)]
+                )
+            )
+        ),
+        close=AsyncMock(),
+    )
+    try:
+        async with db.get_session() as session:
+            await ProviderRepository(session).create(
+                ModelProvider(
+                    id="provider",
+                    name="Embedding Provider",
+                    base_url="https://example.test/v1",
+                    api_format="openai-chat",
+                    auth_type="none",
+                    metadata_provider_id=None,
+                    enabled=True,
+                    preset_id=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await ModelConfigurationRepository(session).create(
+                _configured_model(
+                    "text-embedding-test",
+                    metadata={"type": "embedding"},
+                )
+            )
+            with patch(
+                "codeharness.context.runtime.AsyncOpenAI",
+                return_value=client,
+            ):
+                dimensions = await detect_embedding_dimensions(
+                    session,
+                    tmp_path,
+                    "config-text-embedding-test",
+                )
+
+        assert dimensions == 1536
+        client.embeddings.create.assert_awaited_once_with(
+            model="text-embedding-test",
+            input="test",
+        )
+        client.close.assert_awaited_once()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_embedding_probe_api_detects_and_persists_dimensions(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "embedding-probe-api.db")
+    await db.initialize()
+    app = FastAPI()
+    app.include_router(make_memory_router(lambda: db, lambda: tmp_path))
+    try:
+        with (
+            patch(
+                "codeharness.api.memory.detect_embedding_dimensions",
+                new=AsyncMock(return_value=1536),
+            ),
+            patch(
+                "codeharness.api.memory.build_memory_runtime",
+                new=AsyncMock(return_value=SimpleNamespace(config=None)),
+            ),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client:
+                response = await client.post(
+                    "/api/memory/settings/embedding-probe",
+                    json={"embedding_model_config_id": "embedding-config"},
+                )
+
+        assert response.status_code == 200
+        assert response.json()["embedding_dimensions"] == 1536
+        assert (
+            response.json()["settings"]["embedding_model_config_id"]
+            == "embedding-config"
+        )
+        async with db.get_session() as session:
+            row = await session.get(MemorySettingsTable, "default")
+            assert row is not None
+            assert row.enabled is True
+            assert row.embedding_model_config_id == "embedding-config"
+            assert row.embedding_dimensions == 1536
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_embedding_probe_api_does_not_persist_on_failure(tmp_path: Path):
+    db = Database(tmp_path / "embedding-probe-failure.db")
+    await db.initialize()
+    app = FastAPI()
+    app.include_router(make_memory_router(lambda: db, lambda: tmp_path))
+    try:
+        with patch(
+            "codeharness.api.memory.detect_embedding_dimensions",
+            new=AsyncMock(
+                side_effect=MemoryConfigurationError(
+                    "Embedding 模型认证失败"
+                )
+            ),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client:
+                response = await client.post(
+                    "/api/memory/settings/embedding-probe",
+                    json={"embedding_model_config_id": "embedding-config"},
+                )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Embedding 模型认证失败"
         async with db.get_session() as session:
             row = await session.get(MemorySettingsTable, "default")
             assert row is None
