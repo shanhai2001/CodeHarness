@@ -57,6 +57,7 @@ from codeharness.infrastructure.tables import (
     SessionTable,
     ToolExecutionTable,
 )
+from codeharness.mcp import McpRuntimeRegistry
 from codeharness.skills.service import SkillError, SkillManager
 from codeharness.workspace.builtin_tools import AskUserTool, create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
@@ -82,6 +83,7 @@ class AnswerQuestion(BaseModel):
 def make_agent_router(
     get_database: Callable,
     get_data_dir: Callable = lambda: Path.home() / ".codeharness",
+    mcp_registry: McpRuntimeRegistry | None = None,
 ) -> APIRouter:
     router = APIRouter()
     tasks: dict[str, asyncio.Task] = {}
@@ -283,6 +285,8 @@ def make_agent_router(
         result_store = ToolResultStore(Path(get_data_dir()))
         registry.register(ReadToolResultTool(result_store))
         skill_service = workspace_skill_manager().service(workspace_id, None)
+        workspace = None
+        mcp_manager = None
         if workspace_id is not None:
             workspace = await WorkspaceRepository(session).get(workspace_id)
             if workspace is None:
@@ -297,6 +301,12 @@ def make_agent_router(
             )
             for tool in create_builtin_tools(filesystem):
                 registry.register(tool)
+        if mcp_registry is not None:
+            mcp_manager = await mcp_registry.manager_for(
+                workspace_id,
+                Path(workspace.root_path) if workspace is not None else Path.cwd(),
+            )
+            await mcp_manager.register_tools(registry)
         try:
             memory_runtime = await build_memory_runtime(
                 session,
@@ -326,6 +336,8 @@ def make_agent_router(
             tool_result_store=result_store,
             memory_job_repo=MemoryJobRepository(session),
             skill_service=skill_service,
+            mcp_manager=mcp_manager,
+            mcp_manager_owned=False,
         )
 
     async def work(db: Database, provider, run_id: str, workspace_id: str | None, answer=None):

@@ -1,6 +1,6 @@
 """Tool definitions and registry."""
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 
 @dataclass
@@ -103,6 +103,10 @@ class ToolRegistry:
     def has_tool(self, name: str) -> bool:
         """Check if tool is registered."""
         return name in self._tools
+
+    def unregister(self, name: str) -> Tool | None:
+        """Remove and return a registered tool, if present."""
+        return self._tools.pop(name, None)
 
     def tool_names(self) -> list[str]:
         """Get list of registered tool names."""

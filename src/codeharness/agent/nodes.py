@@ -544,7 +544,7 @@ async def tool_node(
                 in {"approve", "approved", "allow", "批准", "允许"}
             )
             if not approved:
-                result = ToolResult(status="error", error="User rejected shell command")
+                result = ToolResult(status="error", error="User rejected tool execution")
             else:
                 result = await tool_executor.execute(
                     tool_call,

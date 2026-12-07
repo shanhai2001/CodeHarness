@@ -29,6 +29,8 @@ from codeharness.infrastructure.repositories import (
     WorkspaceRepository,
 )
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
+from codeharness.mcp import McpRuntimeRegistry
+from codeharness.api.mcp import load_mcp_configs
 from codeharness.observability import lifecycle as observability_lifecycle
 from codeharness.workspace.filesystem import FileSystem
 
@@ -132,6 +134,9 @@ database: Database | None = None
 model_provider: ModelProvider | None = None
 app_config: object | None = None
 memory_worker_task: asyncio.Task | None = None
+mcp_registry = McpRuntimeRegistry(
+    lambda workspace_id: load_mcp_configs(database, workspace_id)
+)
 
 
 def configured_data_dir() -> Path:
@@ -209,6 +214,7 @@ async def lifespan(app: FastAPI):
                 await memory_worker_task
         memory_worker_task = None
         await asyncio.to_thread(observability_lifecycle.stop)
+        await mcp_registry.close_all()
         await close_mem0_adapters()
         await database.close()
         database = None
@@ -224,13 +230,15 @@ app = FastAPI(
 )
 
 from codeharness.api.agent_runs import make_agent_router
-app.include_router(make_agent_router(lambda: database, configured_data_dir))
+app.include_router(make_agent_router(lambda: database, configured_data_dir, mcp_registry))
 from codeharness.api.settings import make_settings_router
 app.include_router(make_settings_router(lambda: database, configured_data_dir))
 from codeharness.api.memory import make_memory_router
 app.include_router(make_memory_router(lambda: database, configured_data_dir))
 from codeharness.api.skills import make_skills_router
 app.include_router(make_skills_router(lambda: database, configured_data_dir))
+from codeharness.api.mcp import make_mcp_router
+app.include_router(make_mcp_router(lambda: database, configured_data_dir, mcp_registry))
 from codeharness.api.observability import make_observability_router
 app.include_router(
     make_observability_router(

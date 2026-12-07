@@ -33,7 +33,7 @@ const SpeechRecognition = (window as typeof window & {
   webkitSpeechRecognition?: new () => SpeechRecognizer;
 }).webkitSpeechRecognition;
 
-export default function ChatContainer() {
+export default function ChatContainer({ onOpenMcp }: { onOpenMcp?: () => void }) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -227,6 +227,12 @@ export default function ChatContainer() {
     event.preventDefault();
     const message = input.trim();
     if (!message || isLoading) return;
+    if (message === '/mcp') {
+      onOpenMcp?.();
+      setInput('');
+      setSlashMenuOpen(false);
+      return;
+    }
     const started = await agent.begin(
       message,
       currentWorkspace ? mode : 'read-only',

@@ -49,7 +49,7 @@ from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
 from codeharness.infrastructure.repositories.durable_tool_execution import (
     DurableToolExecutionRepository,
 )
-from codeharness.mcp import McpClientManager, McpServerConfig, McpTransportType
+from codeharness.mcp import McpManager, McpServerConfig
 from codeharness.observability import lifecycle as observability_lifecycle
 from codeharness.skills.service import SkillManager
 from codeharness.workspace.builtin_tools import AskUserTool, create_builtin_tools
@@ -260,7 +260,7 @@ async def open_cli_runtime(
         CodeHarnessConfig().observability,
         data_dir,
     )
-    mcp_manager: McpClientManager | None = None
+    mcp_manager: McpManager | None = None
     memory_worker: MemoryExtractionWorker | None = None
     memory_task: asyncio.Task | None = None
     try:
@@ -313,23 +313,23 @@ async def open_cli_runtime(
                 if tool_allowlist is not None and tool.name not in tool_allowlist:
                     continue
                 registry.register(tool)
-            mcp_manager = McpClientManager()
+            mcp_configs = []
             for stored in await McpServerRepository(db_session).list(enabled_only=True):
-                transport = McpTransportType(stored.config.get("transport", "stdio"))
-                mcp_manager.add_client(
-                    stored.name,
-                    McpServerConfig(
-                        name=stored.name,
-                        transport_type=transport,
-                        command=stored.config.get("command"),
-                        args=stored.config.get("args"),
-                        env=stored.config.get("env"),
-                        url=stored.config.get("url"),
-                        trusted=stored.trusted,
-                        timeout=float(stored.config.get("timeout", 30)),
-                    ),
-                )
-            if mcp_manager._clients:
+                try:
+                    mcp_configs.append(
+                        McpServerConfig.from_stored(
+                            name=stored.name,
+                            config=stored.config,
+                            trusted=stored.trusted,
+                            enabled=stored.enabled,
+                        )
+                    )
+                except Exception:
+                    # Invalid legacy configuration must not prevent the CLI
+                    # from starting with built-in tools.
+                    continue
+            mcp_manager = McpManager(mcp_configs, workspace_path)
+            if mcp_configs:
                 await mcp_manager.connect_all()
                 await mcp_manager.register_tools(registry)
                 if tool_allowlist is not None:

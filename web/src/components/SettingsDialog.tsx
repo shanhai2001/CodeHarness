@@ -45,10 +45,11 @@ import type {
   ProviderPreset,
 } from '../types';
 import type { Theme } from '../theme';
+import McpSettingsPanel from './McpSettingsPanel';
 import MemorySettingsPanel from './MemorySettingsPanel';
 import SkillsSettingsPanel from './SkillsSettingsPanel';
 
-type Section = 'general' | 'providers' | 'memory' | 'skills';
+type Section = 'general' | 'providers' | 'memory' | 'skills' | 'mcp';
 type Notice = { kind: 'success' | 'error'; text: string } | null;
 
 type ProviderForm = {
@@ -157,11 +158,13 @@ export default function SettingsDialog({
   theme,
   onThemeChange,
   workspaceId,
+  initialSection = 'general',
 }: {
   onClose: () => void;
   theme: Theme;
   onThemeChange: (theme: Theme) => void;
   workspaceId?: string;
+  initialSection?: Section;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const formDialogRef = useRef<HTMLDialogElement>(null);
@@ -170,7 +173,7 @@ export default function SettingsDialog({
   const formReturnFocus = useRef<HTMLElement | null>(null);
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ['provider-settings'], queryFn: getProviderSettings });
-  const [section, setSection] = useState<Section>('general');
+  const [section, setSection] = useState<Section>(initialSection);
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<ProviderForm>(() => emptyForm());
@@ -493,6 +496,10 @@ export default function SettingsDialog({
               <Puzzle size={16} aria-hidden="true" />
               <span>Skills</span>
             </button>
+            <button type="button" onClick={() => { setSection('mcp'); setSelectedProviderId(null); setNotice(null); }} aria-current={section === 'mcp' ? 'page' : undefined} className={`flex min-w-[132px] items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${section === 'mcp' ? 'bg-[#202020] text-white shadow-sm' : 'text-[#555] hover:bg-[#ededE9]'}`}>
+              <Server size={16} aria-hidden="true" />
+              <span>MCP Servers</span>
+            </button>
           </nav>
         </aside>
 
@@ -554,6 +561,8 @@ export default function SettingsDialog({
               <MemorySettingsPanel workspaceId={workspaceId} />
             ) : section === 'skills' ? (
               <SkillsSettingsPanel workspaceId={workspaceId} />
+            ) : section === 'mcp' ? (
+              <McpSettingsPanel workspaceId={workspaceId} />
             ) : settings.isError ? (
               <div className="flex flex-1 flex-col items-center justify-center text-center">
                 <AlertCircle size={28} className="text-[#9c4b42]" aria-hidden="true" />

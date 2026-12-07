@@ -152,6 +152,61 @@ export interface ProviderMutation {
   enabled?: boolean;
 }
 
+export type McpTransportType = 'stdio' | 'http';
+export type McpServerStatus =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'error'
+  | 'disabled'
+  | 'untrusted';
+
+export interface McpToolSummary {
+  name: string;
+  original_name: string;
+  description: string | null;
+  enabled: boolean;
+  input_schema: Record<string, unknown>;
+}
+
+export interface McpServerConfig {
+  type: McpTransportType;
+  command?: string | null;
+  args: string[];
+  cwd?: string | null;
+  url?: string | null;
+  env: Record<string, string>;
+  headers: Record<string, string>;
+  enabled: boolean;
+  disabledTools: string[];
+}
+
+export interface McpServer {
+  name: string;
+  type: McpTransportType;
+  enabled: boolean;
+  trusted: boolean;
+  status: McpServerStatus;
+  error: string | null;
+  tool_count: number;
+  tools: McpToolSummary[];
+  config: McpServerConfig;
+}
+
+export interface McpServerMutation {
+  name?: string;
+  type?: McpTransportType;
+  command?: string | null;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string | null;
+  url?: string | null;
+  headers?: Record<string, string>;
+  enabled?: boolean;
+  disabledTools?: string[];
+  trusted?: boolean;
+}
+
 export type SkillInvocationPolicy = 'auto' | 'manual' | 'disabled';
 export type SkillStatus = 'available' | 'untrusted' | 'disabled' | 'shadowed' | 'invalid';
 

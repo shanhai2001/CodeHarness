@@ -47,7 +47,7 @@ from codeharness.infrastructure.repositories import (
     RunRepository,
     SessionRepository,
 )
-from codeharness.mcp import McpClientManager
+from codeharness.mcp import McpManager
 from codeharness.observability import (
     annotate,
     mark_error,
@@ -111,7 +111,8 @@ class AgentServiceV2:
         compaction_threshold: float = 0.7,
         keep_recent_turns: int = 10,
         hook_registry: HookRegistry | None = None,
-        mcp_manager: McpClientManager | None = None,
+        mcp_manager: McpManager | None = None,
+        mcp_manager_owned: bool = True,
         tool_result_store: ToolResultStore | None = None,
         memory_job_repo: MemoryJobRepository | None = None,
         skill_service: SkillService | None = None,
@@ -153,6 +154,7 @@ class AgentServiceV2:
         )
         self.hook_registry = hook_registry
         self.mcp_manager = mcp_manager
+        self.mcp_manager_owned = mcp_manager_owned
         self.tool_result_store = tool_result_store
         self.memory_job_repo = memory_job_repo
         self.skill_service = skill_service
@@ -192,7 +194,7 @@ class AgentServiceV2:
 
     async def close(self) -> None:
         """Release extension connections owned by this runtime."""
-        if self.mcp_manager is not None:
+        if self.mcp_manager is not None and self.mcp_manager_owned:
             await self.mcp_manager.disconnect_all()
 
     async def _summarize(self, content: str) -> str:

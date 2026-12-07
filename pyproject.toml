@@ -52,6 +52,9 @@ dependencies = [
     "mem0ai==2.2.1",
     "qdrant-client>=1.12,<2",
 
+    # MCP host/client
+    "mcp==1.30.0",
+
     # Local observability (MLflow SQLite + native Trace UI)
     "mlflow[genai]==3.18.0",
 ]

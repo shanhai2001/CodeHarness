@@ -15,6 +15,8 @@ import type {
   MemoryRecord,
   MemorySettings,
   MemorySettingsMutation,
+  McpServer,
+  McpServerMutation,
   ModelOptions,
   ObservabilityRange,
   ObservabilityStatus,
@@ -220,6 +222,71 @@ export function recoverAgentRun(workspaceId: string, runId: string) {
 
 export function getProviderSettings() {
   return agentRequest<ProviderSettings>(`${API_BASE}/settings/providers`);
+}
+
+function mcpQuery(workspaceId?: string) {
+  return workspaceId ? `?${new URLSearchParams({ workspace_id: workspaceId })}` : '';
+}
+
+export function getMcpServers(workspaceId?: string) {
+  return agentRequest<{ workspace_id: string | null; servers: McpServer[] }>(
+    `${API_BASE}/mcp/servers${mcpQuery(workspaceId)}`,
+  );
+}
+
+export function createMcpServers(data: {
+  server?: McpServerMutation;
+  mcpServers?: Record<string, unknown>;
+  trusted?: boolean;
+  overwrite?: boolean;
+  workspace_id?: string;
+}) {
+  return agentRequest<{ servers: McpServer[] }>(`${API_BASE}/mcp/servers`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+export function updateMcpServer(
+  name: string,
+  data: McpServerMutation,
+  workspaceId?: string,
+) {
+  return agentRequest<McpServer>(
+    `${API_BASE}/mcp/servers/${encodeURIComponent(name)}${mcpQuery(workspaceId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    },
+  );
+}
+
+export function deleteMcpServer(name: string, workspaceId?: string) {
+  return agentRequest<void>(
+    `${API_BASE}/mcp/servers/${encodeURIComponent(name)}${mcpQuery(workspaceId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function mcpServerAction(
+  name: string,
+  action: 'reconnect' | 'refresh',
+  workspaceId?: string,
+) {
+  return agentRequest<McpServer>(
+    `${API_BASE}/mcp/servers/${encodeURIComponent(name)}/actions${mcpQuery(workspaceId)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    },
+  );
+}
+
+export function exportMcpServers() {
+  return agentRequest<{ mcpServers: Record<string, unknown> }>(`${API_BASE}/mcp/export`);
 }
 
 export function createProvider(data: ProviderMutation) {

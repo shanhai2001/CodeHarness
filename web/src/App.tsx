@@ -15,6 +15,7 @@ function AppContent() {
   const { isSidebarOpen, toggleSidebar, error, setError, currentWorkspace, currentSession, setCurrentWorkspace, setCurrentSession, clearMessages, messages } = useAppStore();
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'general' | 'providers' | 'memory' | 'skills' | 'mcp'>('general');
   const [archiveMode, setArchiveMode] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [observabilityOpen, setObservabilityOpen] = useState(false);
@@ -76,8 +77,9 @@ function AppContent() {
     setMenuOpen(false);
   };
 
-  const openSettings = (trigger: HTMLElement) => {
+  const openSettings = (trigger: HTMLElement, section: typeof settingsSection = 'general') => {
     settingsTriggerRef.current = trigger;
+    setSettingsSection(section);
     setSettingsOpen(true);
   };
 
@@ -129,7 +131,7 @@ function AppContent() {
         </div>
       </div>
       {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
-      {settingsOpen && <SettingsDialog onClose={closeSettings} theme={theme} onThemeChange={setTheme} workspaceId={currentWorkspace?.id} />}
+      {settingsOpen && <SettingsDialog onClose={closeSettings} theme={theme} onThemeChange={setTheme} workspaceId={currentWorkspace?.id} initialSection={settingsSection} />}
       {observabilityOpen && (
         <ObservabilityPage
           workspaceId={currentWorkspace?.id}
@@ -294,7 +296,7 @@ function AppContent() {
 
         {/* Chat Container */}
         <div className="flex-1 min-h-0">
-          <ChatContainer />
+          <ChatContainer onOpenMcp={() => openSettings(settingsButtonRef.current || document.body, 'mcp')} />
         </div>
       </div>
     </div>
