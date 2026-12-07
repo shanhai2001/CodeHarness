@@ -446,7 +446,7 @@ class MemorySettingsRepository:
             now = datetime.utcnow()
             return MemorySettings(
                 id="default",
-                enabled=False,
+                enabled=True,
                 embedding_model_config_id=None,
                 embedding_dimensions=None,
                 extraction_model_config_id=None,
@@ -480,7 +480,7 @@ class MemorySettingsRepository:
         if row is None:
             row = MemorySettingsTable(
                 id="default",
-                enabled=False,
+                enabled=True,
                 embedding_model_config_id=None,
                 embedding_dimensions=None,
                 extraction_model_config_id=None,

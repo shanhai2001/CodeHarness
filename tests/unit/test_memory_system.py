@@ -51,10 +51,12 @@ from codeharness.infrastructure.repositories import (
     ContextSnapshotRepository,
     MemoryJobRepository,
     MemoryRepository,
+    MemorySettingsRepository,
     RunRepository,
     SessionRepository,
     WorkspaceRepository,
 )
+from codeharness.infrastructure.tables import MemorySettingsTable
 from codeharness.workspace.tools import ToolRegistry, ToolResult
 
 
@@ -203,6 +205,49 @@ def test_memory_model_roles_are_separated():
     assert not is_embedding_model(chat)
     assert not is_chat_completion_model(image)
     assert is_chat_completion_model(custom_chat)
+
+
+@pytest.mark.asyncio
+async def test_memory_settings_default_to_enabled(tmp_path: Path):
+    db = Database(tmp_path / "memory-defaults.db")
+    await db.initialize()
+    try:
+        async with db.get_session() as session:
+            repository = MemorySettingsRepository(session)
+            settings = await repository.get()
+            assert settings.enabled is True
+            assert settings.embedding_model_config_id is None
+
+            updated = await repository.update(user_scope_id="local-user")
+            assert updated.enabled is True
+            assert updated.user_scope_id == "local-user"
+            await session.commit()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_memory_settings_api_defaults_to_enabled_without_saved_row(
+    tmp_path: Path,
+):
+    db = Database(tmp_path / "memory-settings-api-defaults.db")
+    await db.initialize()
+    app = FastAPI()
+    app.include_router(make_memory_router(lambda: db, lambda: tmp_path))
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.get("/api/memory/settings")
+
+        assert response.status_code == 200
+        assert response.json()["enabled"] is True
+        async with db.get_session() as session:
+            row = await session.get(MemorySettingsTable, "default")
+            assert row is None
+    finally:
+        await db.close()
 
 
 @pytest.mark.asyncio

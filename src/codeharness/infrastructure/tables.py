@@ -351,7 +351,7 @@ class MemorySettingsTable(Base):
     __tablename__ = "memory_settings"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default="default")
-    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     embedding_model_config_id: Mapped[str | None] = mapped_column(String, nullable=True)
     embedding_dimensions: Mapped[int | None] = mapped_column(Integer, nullable=True)
     extraction_model_config_id: Mapped[str | None] = mapped_column(String, nullable=True)

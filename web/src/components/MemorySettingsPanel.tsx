@@ -183,7 +183,7 @@ export default function MemorySettingsPanel({
     queryFn: () => getMemoryMetrics(workspaceId as string),
     enabled: Boolean(workspaceId),
   });
-  const [enabled, setEnabled] = useState(false);
+  const [enabled, setEnabled] = useState(true);
   const [embeddingModelId, setEmbeddingModelId] = useState('');
   const [embeddingDimensions, setEmbeddingDimensions] = useState('');
   const [extractionModelId, setExtractionModelId] = useState('');
@@ -451,7 +451,7 @@ export default function MemorySettingsPanel({
             </h3>
           </div>
           <p className="mt-1 text-sm leading-6 text-[#777]">
-            从已完成任务提取候选记忆；只有确认后的记忆会进入后续上下文。
+            默认开启。短期会话记忆始终启用；长期记忆完成模型配置后，会从已完成任务提取候选记忆，只有确认后的记忆进入后续上下文。
           </p>
         </div>
         <button
