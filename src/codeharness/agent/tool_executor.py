@@ -18,7 +18,12 @@ from codeharness.infrastructure.repositories.durable_tool_execution import (
     DurableToolExecutionRepository,
 )
 from codeharness.infrastructure.repositories.tool_execution import ToolExecutionRepository
-from codeharness.observability import annotate, mark_error, traced_span
+from codeharness.observability import (
+    annotate,
+    mark_error,
+    record_tool_call,
+    traced_span,
+)
 from codeharness.workspace.tools import ToolCall, ToolDefinition, ToolRegistry, ToolResult
 
 
@@ -434,9 +439,14 @@ class ToolExecutor:
                     "codeharness.tool.call_id": tool_call.id,
                 },
             )
-            result = tool.execute(arguments, context)
-            if inspect.isawaitable(result):
-                result = await result
+            try:
+                result = tool.execute(arguments, context)
+                if inspect.isawaitable(result):
+                    result = await result
+            except Exception:
+                record_tool_call(tool.name, "error")
+                raise
+            record_tool_call(tool.name, result.status)
             annotate(
                 span,
                 **{

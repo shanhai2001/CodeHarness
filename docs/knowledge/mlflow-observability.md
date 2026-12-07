@@ -2,7 +2,7 @@
 
 ## 背景
 
-CodeHarness 需要观察 Agent、模型、工具、上下文和记忆执行，但不引入 Docker、外部数据库或第二套监控前端。实现选择 MLflow 3.18.0，复用 Python Tracing SDK、SQLite 和原生 UI，并通过 CodeHarness 现有启动/关闭流程管理生命周期。
+CodeHarness 需要观察 Agent、模型、工具、上下文和记忆执行，但不引入 Docker、外部数据库或第二套监控存储。实现选择 MLflow 3.18.0，复用 Python Tracing SDK、SQLite 和公共查询接口，并通过 CodeHarness 现有启动/关闭流程管理生命周期。正式界面是 CodeHarness 的中文监控页，原生 MLflow 只保留为高级诊断入口。
 
 ## 关键约束
 
@@ -11,6 +11,41 @@ CodeHarness 需要观察 Agent、模型、工具、上下文和记忆执行，�
 - 只写固定名称、固定类型的白名单属性；未知字段直接丢弃。
 - SDK 初始化、Span 创建和属性写入均 fail-open，监控失败不得改变业务结果或触发业务重试。
 - MLflow 只用于诊断，不参与恢复、权限、审批或 Agent 决策。
+
+## 中文查询层与 UI
+
+### 边界
+
+- MLflow 负责 Trace/Span 写入、SQLite schema 和 `MlflowClient` 查询；CodeHarness 负责业务 ID、中文 DTO、聚合、筛选、缓存和页面。
+- 不直接读取 MLflow SQLite 表，不解析其私有 HTTP API，不 Fork 或逐字翻译原生前端。
+- 列表使用 `include_spans=False`，只加载根 Trace 摘要；详情按 Trace ID 读取 Span。
+- `page_token` 包装为 base64 不透明游标，不解析或展示 MLflow 内部结构。
+- 会话筛选使用 `metadata.mlflow.trace.session`，旧 Trace 可能只有 metadata、没有新 session tag；MLflow 3.18 不支持 `OR` 表达式，不能把 tag 与 metadata 直接拼接。
+- 概览最多扫描 2,000 条 Trace，缓存 30 秒；详情最多返回 500 个 Span。
+- `/api/observability/*` 只接受 loopback 客户端，并返回 `Cache-Control: no-store`。
+
+### 摘要 tags
+
+根 Trace 完成时补写低基数 tags，避免列表为显示工具数逐条读取 Span：
+
+- `codeharness.session_id`
+- `codeharness.agent.attempt`
+- `codeharness.outcome`
+- `codeharness.model.id`
+- `codeharness.tool.count`
+- `codeharness.tool.error_count`
+- `codeharness.llm.call_count`
+- `codeharness.tool.failed_names`，最多前 3 个
+
+旧 Trace 缺少新 tags 时 UI 显示 `—`，不按 0 处理，也不为列表触发 N+1 Span 扫描。工具执行抛异常时也要计入失败数；只在“工具返回了 ToolResult”后统计会漏掉异常路径。
+
+### 前端陷阱
+
+- 监控入口必须独立于 `status=ready` 显隐；状态查询失败或监控关闭时仍应能从左侧 Activity 打开说明页。
+- 24 小时范围不能只显示 `HH:mm`，否则起止两端可能同为当前小时。趋势轴至少显示月/日与时分。
+- 深色主题使用固定 Tailwind 颜色时，深色覆盖必须包含新的选中态和图表颜色；只映射背景而遗漏文字，会造成移动端胶囊文字不可见。
+- 从详情返回列表时，列表可能重新请求或重挂载。焦点恢复应等待目标行实际出现（如 `MutationObserver`），不能依赖单次固定延时。
+- 原生 MLflow 仅通过新窗口打开，并带 `noopener`/`noreferrer`；不再用 iframe 作为默认监控页。
 
 ## 同端口 embedded
 

@@ -1,5 +1,24 @@
 # CodeHarness 开发进度
 
+## Agent 可观测性中文 UI 实现（2026-12-07）
+- 工作包：按已确认设计复用 MLflow 作为 Trace 采集、SQLite 存储和公共查询内核，自研 CodeHarness 中文监控界面，原生 MLflow 仅保留高级诊断入口。
+- 已完成：新增稳定 DTO 和 `ObservabilityQueryService`，提供状态、概览、执行记录和链路详情 API；列表 `include_spans=False`、不透明游标分页，概览有界扫描 2,000 条并缓存 30 秒，详情最多 500 Span。新增 loopback 限制、`Cache-Control: no-store` 和 5 秒查询等待上限。
+- 已完成：Agent 首次/恢复执行和新 Trace 摘要 tags 覆盖执行方式、结果、模型、工具数、错误数、失败工具名和模型调用数；工具异常路径也计入失败。旧 Trace 缺字段显示未知，不伪造为 0。
+- 已完成：前端新增概览、执行记录、详情、中文状态、趋势、P50/P95、Token、工具失败、会话/运行/模型筛选、游标加载更多、Span 树和瀑布图。左侧 Activity 入口常驻，顶部菜单增加“Agent 监控”，原生 MLflow 通过新窗口“高级诊断”访问，旧 iframe 组件已移除。
+- 验证：后端全量 `437 passed, 1 skipped`；查询层定向测试 20 项通过、1 项跳过；Ruff 对本工作包文件通过；前端 `type-check`、`lint`、生产构建通过。Chrome 无头浏览器实测桌面、390px 窄屏、浅色/深色、概览、筛选、详情和 Span 展开；键盘 Enter 打开监控/列表/详情并可返回原行，Escape 关闭后焦点回到监控入口。
+- 修复：24 小时趋势轴补日期，避免首尾同为当前时分；深色模式移动端时间范围选中态和趋势柱可见；详情返回焦点等待列表行实际出现后恢复。
+- 限制：`retention_days` 自动清理尚未实现，未测试删除边界；未在 10,000 条 Trace、单 Trace 100 Span 基准上记录 P95；未用真实模型执行生成带新摘要 tags 的 Trace，端到端摘要仍待补充。
+- 下一步：实现可审计的保留期清理任务；补充真实运行和基准数据验收；等待用户确认合并，不推送远端。
+
+## Agent 可观测性中文 UI 设计（2026-12-07）
+- 工作包：根据用户反馈，重新评估嵌入式 MLflow 原生 UI 的产品适配性，设计 CodeHarness 自研中文监控界面与 MLflow 复用边界。
+- 已完成：新增 `docs/v3/observability_ui_design.md`。明确 MLflow 继续负责 Tracing SDK、SQLite、Trace/Span 数据结构、公共查询与删除接口；CodeHarness 自研查询转换、稳定 DTO、中文概览、执行记录、链路详情、会话/运行/工作空间关联、缓存、降级和保留期调度。原生 MLflow UI 降为高级诊断入口，现有同源 iframe 标记为过渡方案。
+- 方案要点：首期提供概览、执行记录、链路详情三页；列表通过补充根 Trace tags 获取工具数、错误数和模型等轻量摘要，使用 `include_spans=False` 和游标分页；查询失败只影响监控页，不改变 Agent 结果；不直接读取 MLflow 内部 SQLite 表，不 Fork 或翻译原生前端。
+- 估算：MVP 约 9–15 人日，包含接口 POC、后端查询、中文 UI、测试与加固，按 2–3 周排期更稳妥。
+- 验证：静态核对现有埋点、生命周期、状态接口、前端入口和 MLflow 3.18.0 公共 API 签名；用现有 SQLite 只读验证 `status`、`timestamp_ms`、`tags.<name>` 过滤，以及 `include_spans=False` 的 Token 读取；用临时 SQLite 验证 `page_token` 连续翻页且无重复。`git diff --check` 通过。尚未编写功能代码，也未新增或修改 ADR，未运行功能测试。
+- 限制：设计依赖 MLflow 3.18.0 的 `search_traces(locations=...)`、`page_token` 和 tag 过滤行为，实施前必须用临时 SQLite 做 POC。当前采集不含 Prompt、源码、工具参数/结果和异常消息，因此新 UI 不提供完整内容回放。首次执行和恢复执行是不同 Trace，一个 Run 可能对应多段链路。
+- 后续：用户确认后已按此方案完成 MVP 主体，见上方实现记录；保留期清理和真实基准仍待补。
+
 ## MLflow Agent 可观测性（2026-12-07）
 - 工作包：为 Agent Runtime 接入 MLflow Trace，复用原生 SQLite、Overview、Traces 和 Span 详情，不新增第二套监控平台。
 - 已完成：锁定 `mlflow[genai]==3.18.0`；监控默认关闭，`embedded` 为默认模式并挂载 `/observability/`，`managed` 启动受管子进程，`off` 不初始化 SDK。API/CLI 生命周期统一启停；新增 `/api/observability/status` 和左侧监控入口，Vite 开发服务器代理 `/observability`。embedded 模式在 CodeHarness 应用内以全屏视图嵌入原生 MLflow UI，关闭后返回原会话并恢复焦点；managed 因独立端口和 `X-Frame-Options: SAMEORIGIN` 保留新窗口打开。Agent、恢复执行、LLM、工具、上下文构建/压缩、记忆检索/写入和 Embedding 探测增加 Span。属性采用精确白名单，拒绝 Prompt、源码、工具参数/结果和异常消息；监控异常不改变 Agent 结果，也不触发重试。

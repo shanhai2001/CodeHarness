@@ -6,9 +6,8 @@ import WorkspaceSelector from './components/WorkspaceSelector';
 import ChatContainer from './components/ChatContainer';
 import SearchDialog from './components/SearchDialog';
 import SettingsDialog from './components/SettingsDialog';
-import ObservabilityPanel from './components/ObservabilityPanel';
+import ObservabilityPage from './features/observability/ObservabilityPage';
 import { applyTheme, getInitialTheme, type Theme } from './theme';
-import { useObservabilityStatus } from './hooks/useApi';
 
 const queryClient = new QueryClient();
 
@@ -20,7 +19,6 @@ function AppContent() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [observabilityOpen, setObservabilityOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
-  const observability = useObservabilityStatus();
   const [copyStatus, setCopyStatus] = useState<'success' | 'error' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -101,25 +99,10 @@ function AppContent() {
     setArchiveMode((open) => !open);
   };
 
-  const observabilityUrl = observability.data?.status === 'ready'
-    ? observability.data.url
-    : null;
-  const observabilityEmbedded = Boolean(
-    observabilityUrl && observability.data?.mode === 'embedded',
-  );
-
-  useEffect(() => {
-    if (!observabilityUrl) setObservabilityOpen(false);
-  }, [observabilityUrl]);
-
   const openObservability = useCallback(() => {
-    if (!observabilityUrl) return;
-    if (observabilityEmbedded) {
-      setObservabilityOpen(true);
-      return;
-    }
-    window.open(observabilityUrl, '_blank', 'noopener,noreferrer');
-  }, [observabilityEmbedded, observabilityUrl]);
+    setObservabilityOpen(true);
+    setMenuOpen(false);
+  }, []);
 
   const closeObservability = useCallback(() => {
     setObservabilityOpen(false);
@@ -134,11 +117,9 @@ function AppContent() {
           <button onClick={toggleArchiveMode} aria-label={archiveMode ? '退出归档' : '查看归档'} title={archiveMode ? '退出归档' : '归档'} aria-pressed={archiveMode} className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777] ${archiveMode ? 'bg-[#e4e4e4] text-[#171717]' : 'text-[#666] hover:bg-[#ececec] hover:text-[#171717]'}`}>
             <Archive size={18} />
           </button>
-          {observabilityUrl && (
-            <button ref={observabilityButtonRef} type="button" onClick={openObservability} aria-label={observabilityEmbedded ? '打开 Agent 监控' : '在新窗口打开 Agent 监控'} title={observabilityEmbedded ? 'Agent 监控' : '在新窗口打开 Agent 监控'} className="flex h-9 w-9 items-center justify-center rounded-xl text-[#666] transition-colors hover:bg-[#ececec] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]">
-              <Activity size={18} />
-            </button>
-          )}
+          <button ref={observabilityButtonRef} type="button" onClick={openObservability} aria-label="打开 Agent 监控" title="Agent 监控" className="flex h-9 w-9 items-center justify-center rounded-xl text-[#666] transition-colors hover:bg-[#ececec] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]">
+            <Activity size={18} />
+          </button>
         </div>
         <div className="flex flex-col items-center gap-2">
           <button ref={settingsButtonRef} onClick={(event) => openSettings(event.currentTarget)} aria-label="设置" title="设置" aria-haspopup="dialog" aria-expanded={settingsOpen} className="flex h-9 w-9 items-center justify-center rounded-xl text-[#666] transition-colors hover:bg-[#ececec] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]">
@@ -149,8 +130,12 @@ function AppContent() {
       </div>
       {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
       {settingsOpen && <SettingsDialog onClose={closeSettings} theme={theme} onThemeChange={setTheme} workspaceId={currentWorkspace?.id} />}
-      {observabilityOpen && observabilityUrl && (
-        <ObservabilityPanel url={observabilityUrl} onClose={closeObservability} />
+      {observabilityOpen && (
+        <ObservabilityPage
+          workspaceId={currentWorkspace?.id}
+          workspaceName={currentWorkspace?.name}
+          onClose={closeObservability}
+        />
       )}
       {/* Left Sidebar */}
       {isSidebarOpen && <button aria-label="Close sidebar" onClick={toggleSidebar} className="fixed inset-0 bg-black/30 z-20 sm:hidden" />}
@@ -235,6 +220,15 @@ function AppContent() {
                       复制对话文本
                     </button>
                   )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={openObservability}
+                    className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[#f1f1f1]"
+                  >
+                    <Activity size={16} />
+                    Agent 监控
+                  </button>
                   <button
                     type="button"
                     role="menuitem"

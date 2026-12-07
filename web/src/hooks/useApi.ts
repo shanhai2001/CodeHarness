@@ -1,6 +1,16 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import * as api from '../services/api';
-import type { CreateWorkspaceRequest, CreateRunRequest } from '../types';
+import type {
+  CreateRunRequest,
+  CreateWorkspaceRequest,
+  ObservabilityRange,
+  ObservabilityTraceQuery,
+} from '../types';
 
 // Workspaces
 export function useWorkspaces() {
@@ -167,6 +177,49 @@ export function useObservabilityStatus() {
     queryKey: ['observability-status'],
     queryFn: api.getObservabilityStatus,
     refetchInterval: 30000,
+    retry: false,
+  });
+}
+
+export function useObservabilitySummary(
+  range: ObservabilityRange,
+  workspaceId: string | undefined,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ['observability-summary', range, workspaceId || null],
+    queryFn: () => api.getObservabilitySummary(range, workspaceId),
+    enabled,
+    staleTime: 15_000,
+    retry: false,
+  });
+}
+
+export function useObservabilityTraces(
+  query: Omit<ObservabilityTraceQuery, 'cursor'>,
+  enabled: boolean,
+) {
+  return useInfiniteQuery({
+    queryKey: ['observability-traces', query],
+    queryFn: ({ pageParam }) =>
+      api.getObservabilityTraces({
+        ...query,
+        cursor: pageParam,
+      }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
+    enabled,
+    staleTime: 15_000,
+    retry: false,
+  });
+}
+
+export function useObservabilityTrace(traceId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ['observability-trace', traceId],
+    queryFn: () => api.getObservabilityTrace(traceId as string),
+    enabled: enabled && Boolean(traceId),
+    staleTime: 30_000,
     retry: false,
   });
 }

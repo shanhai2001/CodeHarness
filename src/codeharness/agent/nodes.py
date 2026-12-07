@@ -24,7 +24,7 @@ from codeharness.context.manager import ContextManager
 from codeharness.context.offloading import ToolResultStore
 from codeharness.context.token_counter import BudgetPlanner, TokenCounter
 from codeharness.hooks import HookEvent, HookRegistry
-from codeharness.observability import annotate, traced_span
+from codeharness.observability import annotate, record_llm_call, traced_span
 from codeharness.workspace.tools import (
     ToolCall,
     ToolDefinition,
@@ -137,6 +137,7 @@ async def model_node(
                 "LLM",
                 error_code="MODEL_FAILED",
             ) as span:
+                record_llm_call()
                 annotate(
                     span,
                     **{

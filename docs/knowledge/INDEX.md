@@ -22,7 +22,7 @@
 
 ## 可观测性
 
-- [MLflow 本地可观测性接入](mlflow-observability.md) - 同端口挂载、受管进程、属性白名单、代理绕过和进程组清理
+- [MLflow 本地可观测性与中文监控 UI](mlflow-observability.md) - 公共查询层、摘要 tags、同端口挂载、属性白名单和进程清理
 
 ## 待补充
 

@@ -5,12 +5,18 @@ import logging
 import os
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 
 log = logging.getLogger(__name__)
 
 _sdk: Any | None = None
 _lock = threading.RLock()
+_metrics: ContextVar["TraceMetrics | None"] = ContextVar(
+    "codeharness_trace_metrics",
+    default=None,
+)
 _MAX_ATTRIBUTE_LENGTH = 256
 _LOOPBACK_NO_PROXY = ("127.0.0.1", "localhost", "::1")
 _TOKEN_USAGE_KEYS = frozenset({"input_tokens", "output_tokens", "total_tokens"})
@@ -214,16 +220,93 @@ def trace_identity(
     run_id: str,
     session_id: str,
     workspace_id: str | None,
+    attempt: str = "initial",
 ) -> None:
     """Attach low-cardinality business IDs to the active root trace."""
     sdk = _sdk
     if sdk is None:
         return
     metadata = {"mlflow.trace.session": session_id}
-    tags = {"codeharness.run_id": run_id}
+    tags = {
+        "codeharness.run_id": run_id,
+        "codeharness.session_id": session_id,
+        "codeharness.agent.attempt": attempt,
+    }
     if workspace_id:
         tags["codeharness.workspace_id"] = workspace_id
     safe_call(sdk.update_current_trace, metadata=metadata, tags=tags)
+
+
+@dataclass
+class TraceMetrics:
+    """In-process counters used to summarize a root trace without N+1 reads."""
+
+    tool_count: int = 0
+    tool_error_count: int = 0
+    llm_call_count: int = 0
+    failed_tool_names: list[str] = field(default_factory=list)
+
+    def record_tool(self, name: str, status: str) -> None:
+        self.tool_count += 1
+        if status != "success":
+            self.tool_error_count += 1
+            if name not in self.failed_tool_names and len(self.failed_tool_names) < 3:
+                self.failed_tool_names.append(name)
+
+    def record_llm(self) -> None:
+        self.llm_call_count += 1
+
+
+@contextmanager
+def run_trace_metrics():
+    """Collect trace counters in the current async task."""
+    metrics = TraceMetrics()
+    token = _metrics.set(metrics)
+    try:
+        yield metrics
+    finally:
+        _metrics.reset(token)
+
+
+def record_tool_call(name: str, status: str) -> None:
+    metrics = _metrics.get()
+    if metrics is not None:
+        metrics.record_tool(name, status)
+
+
+def record_llm_call() -> None:
+    metrics = _metrics.get()
+    if metrics is not None:
+        metrics.record_llm()
+
+
+def update_trace_summary(
+    metrics: TraceMetrics,
+    *,
+    outcome: str | None,
+    model: str | None = None,
+    error_code: str | None = None,
+) -> None:
+    """Attach bounded summary tags to the current root trace."""
+    sdk = _sdk
+    if sdk is None:
+        return
+    tags: dict[str, str] = {
+        "codeharness.tool.count": str(metrics.tool_count),
+        "codeharness.tool.error_count": str(metrics.tool_error_count),
+        "codeharness.llm.call_count": str(metrics.llm_call_count),
+    }
+    if metrics.failed_tool_names:
+        tags["codeharness.tool.failed_names"] = ",".join(
+            metrics.failed_tool_names
+        )
+    if outcome:
+        tags["codeharness.outcome"] = outcome.lower()
+    if model:
+        tags["codeharness.model.id"] = model[:_MAX_ATTRIBUTE_LENGTH]
+    if error_code:
+        tags["codeharness.error.code"] = error_code[:100]
+    safe_call(sdk.update_current_trace, tags=tags)
 
 
 @contextmanager

@@ -16,7 +16,12 @@ import type {
   MemorySettings,
   MemorySettingsMutation,
   ModelOptions,
+  ObservabilityRange,
   ObservabilityStatus,
+  ObservabilitySummary,
+  ObservabilityTraceDetail,
+  ObservabilityTracePage,
+  ObservabilityTraceQuery,
   ProviderConfiguration,
   ProviderMutation,
   ProviderSettings,
@@ -50,6 +55,34 @@ export function getModelOptions() {
 
 export function getObservabilityStatus() {
   return agentRequest<ObservabilityStatus>(`${API_BASE}/observability/status`);
+}
+
+export function getObservabilitySummary(
+  range: ObservabilityRange,
+  workspaceId?: string,
+) {
+  const params = new URLSearchParams({ range });
+  if (workspaceId) params.set('workspace_id', workspaceId);
+  return agentRequest<ObservabilitySummary>(
+    `${API_BASE}/observability/summary?${params}`,
+  );
+}
+
+export function getObservabilityTraces(query: ObservabilityTraceQuery) {
+  const params = new URLSearchParams({ range: query.range });
+  for (const [key, value] of Object.entries(query)) {
+    if (key === 'range' || value === undefined || value === null || value === '') continue;
+    params.set(key, String(value));
+  }
+  return agentRequest<ObservabilityTracePage>(
+    `${API_BASE}/observability/traces?${params}`,
+  );
+}
+
+export function getObservabilityTrace(traceId: string) {
+  return agentRequest<ObservabilityTraceDetail>(
+    `${API_BASE}/observability/traces/${encodeURIComponent(traceId)}`,
+  );
 }
 
 export function startAgentRun(workspaceId: string, data: {run_id: string; user_message: string; session_id?: string; permission_mode: AgentMode; model_id?: string; reasoning_effort?: ReasoningEffort | null}) {

@@ -43,7 +43,7 @@ export interface Run {
   status: 'CREATED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
   user_message: string;
   assistant_message?: string;
-  total_tokens: number;
+  total_tokens: number | null;
   error?: string;
   created_at: string | Date;
 }
@@ -247,6 +247,123 @@ export interface ObservabilityStatus {
   url: string | null;
   experiment_name: string;
   detail: string | null;
+}
+
+export type ObservabilityRange = '1h' | '24h' | '7d' | '30d';
+export type ObservabilityTraceStatus = 'ok' | 'error' | 'in_progress' | 'unknown';
+export type ObservabilityTraceOutcome =
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'waiting_user'
+  | 'unknown';
+
+export interface ObservabilityTokenUsage {
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+}
+
+export interface ObservabilityTraceSummary {
+  trace_id: string;
+  timestamp_ms: number;
+  duration_ms: number | null;
+  status: ObservabilityTraceStatus;
+  outcome: ObservabilityTraceOutcome;
+  attempt: 'initial' | 'resume' | 'unknown';
+  run_id: string | null;
+  session_id: string | null;
+  workspace_id: string | null;
+  model: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  total_cost: number | null;
+  cost_status: 'known' | 'unknown';
+  tool_count: number | null;
+  tool_error_count: number | null;
+  llm_call_count: number | null;
+  display_name: string;
+  error_code: string | null;
+}
+
+export interface ObservabilitySpan {
+  span_id: string;
+  parent_id: string | null;
+  name: string;
+  display_name: string;
+  span_type: string;
+  status: string;
+  start_time_ms: number;
+  duration_ms: number;
+  depth: number;
+  model: string | null;
+  tool_name: string | null;
+  token_usage: ObservabilityTokenUsage | null;
+  cost: Record<string, number> | null;
+  error_code: string | null;
+  attributes: Record<string, string | number | boolean>;
+}
+
+export interface ObservabilityTraceDetail {
+  trace: ObservabilityTraceSummary;
+  spans: ObservabilitySpan[];
+  spans_truncated: boolean;
+}
+
+export interface ObservabilityTracePage {
+  items: ObservabilityTraceSummary[];
+  next_cursor: string | null;
+  has_more: boolean;
+  degraded: boolean;
+}
+
+export interface ObservabilityTrendPoint {
+  bucket_start_ms: number;
+  total: number;
+  failed: number;
+}
+
+export interface ObservabilityTopFailingTool {
+  name: string;
+  failed_count: number;
+}
+
+export interface ObservabilitySummary {
+  range: ObservabilityRange;
+  range_start_ms: number;
+  range_end_ms: number;
+  generated_at: string;
+  source_count: number;
+  truncated: boolean;
+  total_executions: number;
+  success_count: number;
+  failed_count: number;
+  cancelled_count: number;
+  in_progress_count: number;
+  success_rate: number | null;
+  p50_duration_ms: number | null;
+  p95_duration_ms: number | null;
+  total_tokens: number;
+  tool_calls: number | null;
+  tool_success_rate: number | null;
+  top_failing_tools: ObservabilityTopFailingTool[];
+  trend: ObservabilityTrendPoint[];
+  degraded: boolean;
+}
+
+export interface ObservabilityTraceQuery {
+  range: ObservabilityRange;
+  start_ms?: number;
+  end_ms?: number;
+  limit?: number;
+  cursor?: string;
+  status?: 'ok' | 'error' | 'in_progress' | 'cancelled';
+  outcome?: Exclude<ObservabilityTraceOutcome, 'unknown'>;
+  session_id?: string;
+  run_id?: string;
+  workspace_id?: string;
+  model?: string;
 }
 
 export interface CreateWorkspaceRequest {

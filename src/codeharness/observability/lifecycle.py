@@ -131,6 +131,26 @@ def _is_loopback_address(value: str) -> bool:
     return address.is_loopback
 
 
+def is_loopback_address(value: str) -> bool:
+    """Public loopback check shared by the monitoring API and UI mount."""
+    return _is_loopback_address(value)
+
+
+def get_tracking_uri(data_dir: Path) -> str | None:
+    """Return the initialized MLflow backend without exposing it to the UI."""
+    status = get_status()
+    if status.status != "ready":
+        return None
+    with _state_lock:
+        runtime = _runtime
+    if runtime is not None:
+        return runtime.tracking_uri
+    if status.mode == "embedded":
+        database, _ = _prepare_data_dir(data_dir)
+        return _tracking_store_uri(database)
+    return None
+
+
 def _is_loopback_client(scope: dict[str, Any]) -> bool:
     client = scope.get("client")
     if not client:

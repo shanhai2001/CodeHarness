@@ -105,6 +105,22 @@ def test_uninitialized_adapter_is_a_noop():
         mlflow_adapter.annotate(span, **{"codeharness.outcome": "success"})
 
 
+def test_trace_metrics_bound_failed_names_and_count_calls():
+    with mlflow_adapter.run_trace_metrics() as metrics:
+        mlflow_adapter.record_tool_call("run_shell", "error")
+        mlflow_adapter.record_tool_call("read_file", "error")
+        mlflow_adapter.record_tool_call("write_file", "success")
+        mlflow_adapter.record_tool_call("grep", "error")
+        mlflow_adapter.record_tool_call("run_shell", "error")
+        mlflow_adapter.record_llm_call()
+
+    assert isinstance(metrics, mlflow_adapter.TraceMetrics)
+    assert metrics.tool_count == 5
+    assert metrics.tool_error_count == 4
+    assert metrics.llm_call_count == 1
+    assert metrics.failed_tool_names == ["run_shell", "read_file", "grep"]
+
+
 def test_attribute_whitelist_drops_secrets_and_unknown_fields():
     attributes = mlflow_adapter._safe_attributes(
         {
