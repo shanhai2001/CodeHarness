@@ -31,6 +31,7 @@ CodeHarness 需要观察 Agent、模型、工具、上下文和记忆执行，�
 - 兜底路由只转发 `/observability` 路径；其他未匹配路径返回 404，WebSocket 直接关闭。
 - 监控 HTTP 请求只接受 loopback 客户端。SSH 端口转发在服务器侧仍表现为 loopback；直接远程访问返回 403。
 - 挂载或 SDK 初始化失败时返回 degraded，不自动切换到其他监听服务。
+- CodeHarness 前端在 embedded 模式通过同源 iframe 全屏展示 `/observability/`，保留当前会话状态；MLflow 返回 `X-Frame-Options: SAMEORIGIN`，因此不能直接跨端口嵌入 managed UI。
 
 ### 版本耦合
 

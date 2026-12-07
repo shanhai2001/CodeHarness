@@ -408,6 +408,8 @@ CodeHarness 使用 MLflow 3.18.0 的 Tracing SDK、SQLite、Overview、Traces �
 
 MLflow 复用原生 Trace 树、Dashboard 和 SQLite，能减少自研监控基础设施；单端口 `embedded` 满足“一个启动命令、一个 HTTP 服务”的本地使用目标。固定版本后，已通过实际页面、健康检查、Trace 写入、原有 API/SSE 和关闭流程验证。
 
+前端不重写 MLflow Dashboard。embedded 模式在应用内用同源全屏 iframe 展示原生 UI，关闭后返回当前会话；managed 使用独立监听端口且 MLflow 返回 `X-Frame-Options: SAMEORIGIN`，因此保留新窗口打开。
+
 ### 限制与约束
 
 embedded 依赖 MLflow 3.18.0 的私有 FastAPI 工厂和静态前缀环境变量，不是稳定的公开嵌入 API。升级前必须重新验证路由、静态文件、数据库、生命周期和安全边界；如不兼容，应关闭监控或经用户确认改用 managed，不能自动连接未知服务。

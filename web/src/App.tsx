@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Activity, Archive, Menu, X, PanelLeftClose, Home, Folder, Search, Share2, MoreHorizontal, Settings } from 'lucide-react';
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { useAppStore } from './store';
 import WorkspaceSelector from './components/WorkspaceSelector';
 import ChatContainer from './components/ChatContainer';
 import SearchDialog from './components/SearchDialog';
 import SettingsDialog from './components/SettingsDialog';
+import ObservabilityPanel from './components/ObservabilityPanel';
 import { applyTheme, getInitialTheme, type Theme } from './theme';
 import { useObservabilityStatus } from './hooks/useApi';
 
@@ -17,12 +18,14 @@ function AppContent() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [archiveMode, setArchiveMode] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [observabilityOpen, setObservabilityOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const observability = useObservabilityStatus();
   const [copyStatus, setCopyStatus] = useState<'success' | 'error' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const settingsMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const observabilityButtonRef = useRef<HTMLButtonElement>(null);
   const settingsTriggerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -101,6 +104,27 @@ function AppContent() {
   const observabilityUrl = observability.data?.status === 'ready'
     ? observability.data.url
     : null;
+  const observabilityEmbedded = Boolean(
+    observabilityUrl && observability.data?.mode === 'embedded',
+  );
+
+  useEffect(() => {
+    if (!observabilityUrl) setObservabilityOpen(false);
+  }, [observabilityUrl]);
+
+  const openObservability = useCallback(() => {
+    if (!observabilityUrl) return;
+    if (observabilityEmbedded) {
+      setObservabilityOpen(true);
+      return;
+    }
+    window.open(observabilityUrl, '_blank', 'noopener,noreferrer');
+  }, [observabilityEmbedded, observabilityUrl]);
+
+  const closeObservability = useCallback(() => {
+    setObservabilityOpen(false);
+    requestAnimationFrame(() => observabilityButtonRef.current?.focus());
+  }, []);
 
   return (
     <div className="relative flex h-screen bg-[#fcfcfc] text-[#171717]">
@@ -111,9 +135,9 @@ function AppContent() {
             <Archive size={18} />
           </button>
           {observabilityUrl && (
-            <a href={observabilityUrl} target="_blank" rel="noreferrer" aria-label="打开 Agent 监控" title="Agent 监控" className="flex h-9 w-9 items-center justify-center rounded-xl text-[#666] transition-colors hover:bg-[#ececec] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]">
+            <button ref={observabilityButtonRef} type="button" onClick={openObservability} aria-label={observabilityEmbedded ? '打开 Agent 监控' : '在新窗口打开 Agent 监控'} title={observabilityEmbedded ? 'Agent 监控' : '在新窗口打开 Agent 监控'} className="flex h-9 w-9 items-center justify-center rounded-xl text-[#666] transition-colors hover:bg-[#ececec] hover:text-[#171717] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777]">
               <Activity size={18} />
-            </a>
+            </button>
           )}
         </div>
         <div className="flex flex-col items-center gap-2">
@@ -125,6 +149,9 @@ function AppContent() {
       </div>
       {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
       {settingsOpen && <SettingsDialog onClose={closeSettings} theme={theme} onThemeChange={setTheme} workspaceId={currentWorkspace?.id} />}
+      {observabilityOpen && observabilityUrl && (
+        <ObservabilityPanel url={observabilityUrl} onClose={closeObservability} />
+      )}
       {/* Left Sidebar */}
       {isSidebarOpen && <button aria-label="Close sidebar" onClick={toggleSidebar} className="fixed inset-0 bg-black/30 z-20 sm:hidden" />}
       <div

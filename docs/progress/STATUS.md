@@ -2,7 +2,7 @@
 
 ## MLflow Agent 可观测性（2026-12-07）
 - 工作包：为 Agent Runtime 接入 MLflow Trace，复用原生 SQLite、Overview、Traces 和 Span 详情，不新增第二套监控平台。
-- 已完成：锁定 `mlflow[genai]==3.18.0`；监控默认关闭，`embedded` 为默认模式并挂载 `/observability/`，`managed` 启动受管子进程，`off` 不初始化 SDK。API/CLI 生命周期统一启停；新增 `/api/observability/status` 和左侧监控入口，Vite 开发服务器代理 `/observability`。Agent、恢复执行、LLM、工具、上下文构建/压缩、记忆检索/写入和 Embedding 探测增加 Span。属性采用精确白名单，拒绝 Prompt、源码、工具参数/结果和异常消息；监控异常不改变 Agent 结果，也不触发重试。
+- 已完成：锁定 `mlflow[genai]==3.18.0`；监控默认关闭，`embedded` 为默认模式并挂载 `/observability/`，`managed` 启动受管子进程，`off` 不初始化 SDK。API/CLI 生命周期统一启停；新增 `/api/observability/status` 和左侧监控入口，Vite 开发服务器代理 `/observability`。embedded 模式在 CodeHarness 应用内以全屏视图嵌入原生 MLflow UI，关闭后返回原会话并恢复焦点；managed 因独立端口和 `X-Frame-Options: SAMEORIGIN` 保留新窗口打开。Agent、恢复执行、LLM、工具、上下文构建/压缩、记忆检索/写入和 Embedding 探测增加 Span。属性采用精确白名单，拒绝 Prompt、源码、工具参数/结果和异常消息；监控异常不改变 Agent 结果，也不触发重试。
 - 部署与安全：embedded 仅在固定 MLflow 版本可用，挂载失败时降级；监控页面只接受 loopback 客户端，非本机请求返回 403。managed 仅绑定 loopback，使用启动锁、无代理健康检查、有界日志和独立进程组，停止时清理整个进程树；受管进程意外退出后状态转为 degraded 并释放启动锁。
 - 验证：后端全量 430 项通过、1 项受管测试默认跳过；受管 MLflow 集成测试单独启用后 1 项通过，验证临时端口启动、Trace 写入和进程组清理。真实 `codeharness.api.server:app` lifespan 验证 `/api/observability/status`、`/health`、`/observability/` 和 `/observability/health` 均正常。前端 type-check、lint、生产构建通过；`compileall`、新增文件 Ruff 和 `git diff --check` 通过。
 - 限制：embedded 依赖 MLflow 3.18.0 私有 FastAPI 工厂和静态前缀环境变量，升级前必须重新验证并做备份；`retention_days` 目前只有配置，尚未实现定期清理。`approval.wait`、SubAgent Span 和 Mem0 内部 Embedding 请求尚未埋点，Embedding 仅覆盖维度探测。managed 暂不自动重启，也没有 P95 延迟、内存和磁盘基准。当前 MLflow 安装在 Python 3.14.10 全局环境，不是项目虚拟环境；监控入口只完成类型/构建验证，未做浏览器视觉验收。
