@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  Brain,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -43,8 +44,9 @@ import type {
   ProviderPreset,
 } from '../types';
 import type { Theme } from '../theme';
+import MemorySettingsPanel from './MemorySettingsPanel';
 
-type Section = 'general' | 'providers';
+type Section = 'general' | 'providers' | 'memory';
 type Notice = { kind: 'success' | 'error'; text: string } | null;
 
 type ProviderForm = {
@@ -152,10 +154,12 @@ export default function SettingsDialog({
   onClose,
   theme,
   onThemeChange,
+  workspaceId,
 }: {
   onClose: () => void;
   theme: Theme;
   onThemeChange: (theme: Theme) => void;
+  workspaceId?: string;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const formDialogRef = useRef<HTMLDialogElement>(null);
@@ -479,6 +483,10 @@ export default function SettingsDialog({
               <Server size={16} aria-hidden="true" />
               <span>模型供应商</span>
             </button>
+            <button type="button" onClick={() => { setSection('memory'); setSelectedProviderId(null); setNotice(null); }} aria-current={section === 'memory' ? 'page' : undefined} className={`flex min-w-[132px] items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#777] sm:min-w-0 sm:w-full ${section === 'memory' ? 'bg-[#202020] text-white shadow-sm' : 'text-[#555] hover:bg-[#ededE9]'}`}>
+              <Brain size={16} aria-hidden="true" />
+              <span>记忆</span>
+            </button>
           </nav>
         </aside>
 
@@ -536,6 +544,8 @@ export default function SettingsDialog({
                   <p className="mt-3 text-xs leading-5 text-[#888]">主题偏好会保存在当前浏览器。</p>
                 </div>
               </section>
+            ) : section === 'memory' ? (
+              <MemorySettingsPanel workspaceId={workspaceId} />
             ) : settings.isError ? (
               <div className="flex flex-1 flex-col items-center justify-center text-center">
                 <AlertCircle size={28} className="text-[#9c4b42]" aria-hidden="true" />

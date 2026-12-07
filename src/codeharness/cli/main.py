@@ -1,324 +1,397 @@
-"""CLI entry point with working commands."""
+"""CodeHarness command line interface."""
 import asyncio
 import os
 from pathlib import Path
 
 import click
+from rich.console import Console
+from rich.prompt import Confirm, Prompt
 
-from codeharness.agent.events import Event, EventBus, EventType
-from codeharness.agent.openai_provider import OpenAIProvider
-from codeharness.agent.service import AgentService, RunRequest
-from codeharness.agent.tool_executor import ToolExecutor
-from codeharness.infrastructure.config import CodeHarnessConfig
+from codeharness.agent.events import Event, EventType
+from codeharness.agent.service_v2 import ExecutionResult, RunRequest
+from codeharness.cli.interactive import display_run_result, display_session_list
+from codeharness.cli.runtime import CliRuntimeError, open_cli_runtime
 from codeharness.infrastructure.database import Database
-from codeharness.infrastructure.models import RunStatus
-from codeharness.infrastructure.repositories import RunRepository, SessionRepository
-from codeharness.workspace.builtin_tools import create_builtin_tools
-from codeharness.workspace.filesystem import FileSystem
-from codeharness.workspace.tools import ToolRegistry
+from codeharness.infrastructure.models import PermissionMode, RunStatus
+from codeharness.infrastructure.repositories import (
+    ModelConfigurationRepository,
+    ProviderRepository,
+    SessionRepository,
+)
+from codeharness.infrastructure.run_lock import RunLock
+
+console = Console()
 
 
 @click.group()
-@click.version_option(version="0.2.0", prog_name="codeharness")
+@click.version_option(version="0.7.0", prog_name="codeharness")
 def cli() -> None:
-    """CodeHarness - AI-powered coding agent with multi-turn conversations."""
-    pass
+    """CodeHarness - an AI-powered coding agent."""
+
+
+def _data_dir(value: str | None) -> Path:
+    configured = value or os.getenv("CODEHARNESS_DATA_DIR")
+    return Path(configured).expanduser() if configured else Path.home() / ".codeharness"
+
+
+def _workspace_path(value: str | None) -> Path:
+    return Path(value).expanduser().resolve() if value else Path.cwd()
+
+
+def _permission_mode(value: str | None) -> PermissionMode | None:
+    return PermissionMode(value) if value else None
+
+
+def _render_events(runtime) -> None:
+    def render(event: Event) -> None:
+        if event.type == EventType.MODEL_STREAM_CHUNK:
+            text = event.data.get("text", "")
+            if text:
+                console.print(text, end="", markup=False)
+        elif event.type == EventType.MODEL_STARTED:
+            console.print("[dim]Thinking...[/dim]")
+        elif event.type == EventType.MODEL_COMPLETED:
+            console.print()
+        elif event.type == EventType.TOOL_STARTED:
+            tool = event.data.get("tool", "unknown")
+            console.print(f"[cyan]Tool:[/cyan] {tool}")
+        elif event.type == EventType.TOOL_COMPLETED:
+            tool = event.data.get("tool", "unknown")
+            console.print(f"[green]Completed:[/green] {tool}")
+        elif event.type == EventType.TOOL_FAILED:
+            tool = event.data.get("tool", "unknown")
+            error = event.data.get("error", "unknown error")
+            console.print(f"[red]Tool failed:[/red] {tool}: {error}")
+        elif event.type == EventType.RUN_FAILED:
+            console.print(f"[red]Run failed:[/red] {event.data.get('error', 'unknown error')}")
+
+    for event_type in EventType:
+        runtime.event_bus.subscribe(event_type, render)
+
+
+def _collect_answer(question: dict) -> str | list[str] | bool:
+    kind = question.get("kind", "text")
+    text = question.get("question", "Input required")
+    options = question.get("options") or []
+    if kind == "approval":
+        return Confirm.ask(text, default=False)
+    if kind == "single_choice":
+        return Prompt.ask(text, choices=list(options))
+    if kind == "multi_choice":
+        console.print(text)
+        for index, option in enumerate(options, start=1):
+            console.print(f"  {index}. {option}")
+        raw = Prompt.ask("Select one or more numbers, separated by commas")
+        indexes = {int(value.strip()) for value in raw.split(",") if value.strip().isdigit()}
+        return [option for index, option in enumerate(options, start=1) if index in indexes]
+    return Prompt.ask(text)
+
+
+async def _finish_result(service, result: ExecutionResult) -> ExecutionResult:
+    while result.status == RunStatus.WAITING_USER:
+        if not result.question:
+            raise RuntimeError("Waiting run has no recoverable question")
+        answer = _collect_answer(result.question)
+        result = await service.resume_interrupted(result.run_id, answer)
+    return result
+
+
+async def _start_run(
+    *,
+    workspace_path: Path,
+    data_dir: Path,
+    user_message: str,
+    model: str | None,
+    permission_mode: PermissionMode | None,
+    allow_shell: bool,
+) -> None:
+    async with open_cli_runtime(
+        workspace_path,
+        data_dir=data_dir,
+        model_ref=model,
+        permission_mode=permission_mode,
+        allow_shell=allow_shell,
+    ) as runtime:
+        _render_events(runtime)
+        run = await runtime.create_run(user_message=user_message)
+        result = await runtime.service.execute(
+            RunRequest(
+                workspace_path=workspace_path,
+                user_message=user_message,
+                session_id=run.session_id,
+                workspace_id=runtime.workspace.id,
+                existing_run_id=run.id,
+            )
+        )
+        result = await _finish_result(runtime.service, result)
+        display_run_result(result, verbose=True)
+        console.print(f"[dim]Session ID: {run.session_id}[/dim]")
 
 
 @cli.command()
 @click.argument("prompt", required=False)
 @click.option("--workspace", "-w", type=click.Path(exists=True), help="Workspace directory")
-@click.option("--model", "-m", default="gpt-4o", help="Model to use")
-def start(prompt: str | None, workspace: str | None, model: str) -> None:
+@click.option("--model", "-m", help="Configured model ID or provider model name")
+@click.option(
+    "--permission-mode",
+    type=click.Choice([mode.value for mode in PermissionMode]),
+    help="Persist the workspace permission mode",
+)
+@click.option(
+    "--allow-shell",
+    is_flag=True,
+    help="Expose run_shell; every command still requires approval",
+)
+@click.option("--data-dir", type=click.Path(), help="CodeHarness data directory")
+def start(
+    prompt: str | None,
+    workspace: str | None,
+    model: str | None,
+    permission_mode: str | None,
+    allow_shell: bool,
+    data_dir: str | None,
+) -> None:
     """Start a new coding session."""
-    if not prompt:
-        prompt = click.prompt("What would you like me to do?")
-
-    # Determine workspace
-    if workspace:
-        workspace_path = Path(workspace).resolve()
-    else:
-        workspace_path = Path.cwd()
-
-    click.echo(f"🚀 CodeHarness v0.1.0-alpha")
-    click.echo(f"📁 Workspace: {workspace_path}")
-    click.echo(f"🤖 Model: {model}")
-    click.echo(f"💬 Prompt: {prompt}")
-    click.echo("")
-
-    # Check for API key
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        click.echo("❌ Error: OPENAI_API_KEY not set", err=True)
-        click.echo("Please set your OpenAI API key:", err=True)
-        click.echo("  export OPENAI_API_KEY=your-api-key", err=True)
-        return
-
-    # Run the agent
+    user_message = prompt or click.prompt("What would you like me to do?")
+    if allow_shell and permission_mode not in {None, PermissionMode.TRUSTED.value}:
+        raise click.ClickException("--allow-shell requires --permission-mode trusted")
     try:
-        asyncio.run(run_agent(workspace_path, prompt, model, api_key))
+        asyncio.run(
+            _start_run(
+                workspace_path=_workspace_path(workspace),
+                data_dir=_data_dir(data_dir),
+                user_message=user_message,
+                model=model,
+                permission_mode=_permission_mode(permission_mode),
+                allow_shell=allow_shell,
+            )
+        )
+    except (CliRuntimeError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
     except KeyboardInterrupt:
-        click.echo("\n\n⚠️  Interrupted by user")
-    except Exception as e:
-        click.echo(f"\n❌ Error: {e}", err=True)
+        console.print(
+            "\n[yellow]Interrupted. Any waiting checkpoint can be resumed by run ID.[/yellow]"
+        )
 
 
-async def run_agent(workspace_path: Path, prompt: str, model: str, api_key: str) -> None:
-    """Run the agent with given prompt."""
-    # Setup configuration
-    config = CodeHarnessConfig.from_workspace(workspace_path)
-    config.ensure_directories()
-
-    # Setup database
-    db = Database(config.get_database_path())
-    await db.initialize()
-
-    try:
-        # Setup repositories
-        async with db.get_session() as db_session:
-            session_repo = SessionRepository(db_session)
-            run_repo = RunRepository(db_session)
-
-            # Setup filesystem and tools
-            fs = FileSystem(workspace_path)
-            tool_registry = ToolRegistry()
-            for tool in create_builtin_tools(fs):
-                tool_registry.register(tool)
-
-            # Setup model provider
-            model_provider = OpenAIProvider(api_key=api_key, model=model)
-
-            # Setup tool executor
-            tool_executor = ToolExecutor(tool_registry, permission_mode=config.workspace.permission_mode)
-
-            # Setup event bus with handlers
-            event_bus = EventBus()
-
-            def print_event(event: Event) -> None:
-                """Print events to console."""
-                if event.type == EventType.MODEL_STARTED:
-                    click.echo("🧠 Calling model...")
-                elif event.type == EventType.MODEL_COMPLETED:
-                    if event.data.get("content"):
-                        click.echo(f"💭 {event.data['content']}")
-                    if event.data.get("tool_calls"):
-                        click.echo(f"🔧 Calling {event.data['tool_calls']} tools...")
-                elif event.type == EventType.TOOL_STARTED:
-                    click.echo(f"   → {event.data['tool']}({event.data.get('arguments', {})})")
-                elif event.type == EventType.TOOL_COMPLETED:
-                    click.echo(f"   ✓ Success")
-                elif event.type == EventType.TOOL_FAILED:
-                    click.echo(f"   ✗ Failed: {event.data.get('error')}", err=True)
-                elif event.type == EventType.RUN_COMPLETED:
-                    click.echo("\n✅ Done!")
-                elif event.type == EventType.RUN_FAILED:
-                    click.echo(f"\n❌ Failed: {event.data.get('error')}", err=True)
-
-            # Subscribe to all events
-            for event_type in EventType:
-                event_bus.subscribe(event_type, print_event)
-
-            # Create service
-            service = AgentService(
-                model_provider=model_provider,
-                tool_registry=tool_registry,
-                tool_executor=tool_executor,
-                session_repo=session_repo,
-                run_repo=run_repo,
-                event_bus=event_bus,
+async def _resume_run(run_id: str, data_dir: Path, allow_shell: bool) -> None:
+    async with open_cli_runtime(
+        Path.cwd(),
+        data_dir=data_dir,
+        run_id=run_id,
+        allow_shell=allow_shell,
+    ) as runtime:
+        _render_events(runtime)
+        run = await runtime.run_repo.get(run_id)
+        if run is None:
+            raise CliRuntimeError(f"Run not found: {run_id}")
+        if run.status != RunStatus.WAITING_USER:
+            if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}:
+                console.print(f"Run {run_id} is already {run.status.value}.")
+                if run.result:
+                    console.print(run.result)
+                elif run.error:
+                    console.print(f"[red]{run.error}[/red]")
+                return
+            raise CliRuntimeError(
+                f"Run {run_id} is {run.status.value}; it cannot be advanced safely"
             )
 
-            # Execute
-            click.echo("")
-            request = RunRequest(workspace_path=workspace_path, user_message=prompt)
-            result = await service.execute(request)
+        question = await runtime.service.pending_question(run_id)
+        answer = _collect_answer(question)
+        result = await runtime.service.resume_interrupted(run_id, answer)
+        result = await _finish_result(runtime.service, result)
+        display_run_result(result, verbose=True)
 
-            # Commit changes
-            await db_session.commit()
 
-            # Print result
-            click.echo("")
-            if result.status == RunStatus.COMPLETED:
-                if result.assistant_message:
-                    click.echo(f"📝 Response: {result.assistant_message}")
-            else:
-                click.echo(f"Status: {result.status.value}")
+async def _compact_session(
+    session_id: str,
+    *,
+    data_dir: Path,
+    model: str | None,
+) -> None:
+    async with open_cli_runtime(
+        Path.cwd(),
+        data_dir=data_dir,
+        model_ref=model,
+    ) as runtime:
+        prepared = await runtime.service.compact_session(session_id)
+    if prepared.compaction is None or not prepared.compaction.compacted:
+        console.print(
+            "[yellow]No safe, beneficial compaction point was found.[/yellow]"
+        )
+        return
+    console.print(
+        f"[green]Compacted session {session_id}.[/green] "
+        f"Messages: {prepared.compaction.source_message_count} -> "
+        f"{len(prepared.messages)}; tokens: "
+        f"{prepared.plan_before.total_input} -> {prepared.plan_after.total_input}"
+    )
 
-            click.echo(f"\n🆔 Run ID: {result.run_id}")
 
-    finally:
-        await db.close()
+@cli.command("compact")
+@click.argument("session_id")
+@click.option("--model", "-m", help="Configured model ID or provider model name")
+@click.option("--data-dir", type=click.Path(), help="CodeHarness data directory")
+def compact_session(session_id: str, model: str | None, data_dir: str | None) -> None:
+    """Create a durable compaction checkpoint for a session."""
+    try:
+        asyncio.run(
+            _compact_session(
+                session_id,
+                data_dir=_data_dir(data_dir),
+                model=model,
+            )
+        )
+    except (CliRuntimeError, RuntimeError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
 
 
 @cli.command()
-@click.option("--workspace", "-w", type=click.Path(exists=True), help="Workspace directory")
-@click.option("--model", "-m", default="gpt-4o-mini", help="Model to use")
-def interactive(workspace: str | None, model: str) -> None:
-    """
-    Start interactive mode for multi-turn conversations.
+@click.argument("run_id")
+@click.option("--allow-shell", is_flag=True, help="Re-expose run_shell with approval")
+@click.option("--data-dir", type=click.Path(), help="CodeHarness data directory")
+def resume(run_id: str, allow_shell: bool, data_dir: str | None) -> None:
+    """Resume a waiting run after a process restart."""
+    configured_data_dir = _data_dir(data_dir)
+    lock = RunLock(configured_data_dir / "run-locks", run_id)
+    try:
+        with lock:
+            asyncio.run(_resume_run(run_id, configured_data_dir, allow_shell))
+    except RuntimeError as error:
+        raise click.ClickException(str(error)) from error
+    except CliRuntimeError as error:
+        raise click.ClickException(str(error)) from error
 
-    In interactive mode, you can have a continuous conversation
-    with the AI without restarting the CLI.
-    """
-    from codeharness.cli.interactive import InteractiveSession, show_welcome
-    from codeharness.agent.service_v2 import AgentServiceV2
-    from codeharness.infrastructure.models import PermissionMode, Workspace
-    from codeharness.infrastructure.repositories import WorkspaceRepository
-    from datetime import datetime
 
-    # Determine workspace
-    if workspace:
-        workspace_path = Path(workspace).resolve()
-    else:
-        workspace_path = Path.cwd()
-
-    # Check for API key
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        click.echo("❌ Error: OPENAI_API_KEY environment variable not set")
-        click.echo("")
-        click.echo("Please set your OpenAI API key:")
-        click.echo("  export OPENAI_API_KEY=sk-...")
+async def _list_sessions(workspace: str | None, limit: int, data_dir: str | None) -> None:
+    database_path = _data_dir(data_dir) / "app.db"
+    if not database_path.exists():
+        console.print("[yellow]No sessions found[/yellow]")
         return
 
-    show_welcome()
-    click.echo(f"📁 Workspace: {workspace_path}")
-    click.echo(f"🤖 Model: {model}")
-    click.echo("")
+    database = Database(database_path)
+    await database.initialize()
+    try:
+        async with database.get_session() as session:
+            repo = SessionRepository(session)
+            if workspace:
+                from codeharness.infrastructure.repositories import WorkspaceRepository
 
-    # Setup and run
-    async def run_interactive():
-        # Setup database
-        config = CodeHarnessConfig()
-        db_path = workspace_path / ".codeharness" / "app.db"
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        db = Database(db_path)
-        await db.initialize()
-
-        try:
-            async with db.get_session() as db_session:
-                # Setup workspace
-                workspace_repo = WorkspaceRepository(db_session)
-                workspace_id = "default"
-
-                # Try to get existing workspace
-                existing = await workspace_repo.get(workspace_id)
-                if not existing:
-                    workspace_model = Workspace(
-                        id=workspace_id,
-                        name="Default Workspace",
-                        root_path=str(workspace_path),
-                        permission_mode=PermissionMode(config.workspace.permission_mode),
-                        created_at=datetime.now(),
-                    )
-                    await workspace_repo.create(workspace_model)
-                    await db_session.commit()
-                    existing = workspace_model
-
-                # Setup components
-                session_repo = SessionRepository(db_session)
-                run_repo = RunRepository(db_session)
-
-                fs = FileSystem(workspace_path)
-                tool_registry = ToolRegistry()
-                for tool in create_builtin_tools(fs):
-                    tool_registry.register(tool)
-
-                model_provider = OpenAIProvider(api_key=api_key, model=model)
-                tool_executor = ToolExecutor(tool_registry, permission_mode=existing.permission_mode)
-                event_bus = EventBus()
-
-                # Create service V2
-                service = AgentServiceV2(
-                    model_provider=model_provider,
-                    tool_registry=tool_registry,
-                    tool_executor=tool_executor,
-                    session_repo=session_repo,
-                    run_repo=run_repo,
-                    event_bus=event_bus,
+                root = str(_workspace_path(workspace))
+                workspace_record = await WorkspaceRepository(session).get_by_root_path(root)
+                items = (
+                    await repo.list(workspace_record.id, limit=limit)
+                    if workspace_record
+                    else []
                 )
-
-                # Run interactive session
-                session = InteractiveSession(service, workspace_path, workspace_id)
-                await session.run()
-
-        finally:
-            await db.close()
-
-    asyncio.run(run_interactive())
-
-
-@cli.command()
-@click.argument("run_id")
-def resume(run_id: str) -> None:
-    """Resume an interrupted session."""
-    click.echo(f"Resume not yet implemented: {run_id}")
+            else:
+                items = await repo.list_recent(limit=limit)
+            display_session_list(items)
+    finally:
+        await database.close()
 
 
 @cli.command()
 @click.option("--workspace", "-w", type=click.Path(exists=True), help="Workspace directory")
-@click.option("--limit", "-n", default=10, help="Number of sessions to show")
-def sessions(workspace: str | None, limit: int) -> None:
-    """
-    List recent sessions.
+@click.option("--limit", "-n", default=10, type=click.IntRange(min=1, max=500))
+@click.option("--data-dir", type=click.Path(), help="CodeHarness data directory")
+def sessions(workspace: str | None, limit: int, data_dir: str | None) -> None:
+    """List recent sessions."""
+    asyncio.run(_list_sessions(workspace, limit, data_dir))
 
-    Shows your conversation history with session IDs
-    that can be used with the resume command.
-    """
-    from codeharness.cli.interactive import display_session_list
-    from rich.console import Console
 
-    console = Console()
+@cli.command("list")
+@click.option("--workspace", "-w", type=click.Path(exists=True), help="Workspace directory")
+@click.option("--limit", "-n", default=10, type=click.IntRange(min=1, max=500))
+@click.option("--data-dir", type=click.Path(), help="CodeHarness data directory")
+def list_sessions(workspace: str | None, limit: int, data_dir: str | None) -> None:
+    """List recent sessions (alias for sessions)."""
+    asyncio.run(_list_sessions(workspace, limit, data_dir))
 
-    # Determine workspace
-    if workspace:
-        workspace_path = Path(workspace).resolve()
-    else:
-        workspace_path = Path.cwd()
 
-    async def list_sessions():
-        # Setup database
-        config = CodeHarnessConfig()
-        db_path = workspace_path / ".codeharness" / "app.db"
+@cli.command()
+@click.option("--workspace", "-w", type=click.Path(exists=True), help="Workspace directory")
+@click.option("--model", "-m", help="Configured model ID or provider model name")
+@click.option(
+    "--permission-mode",
+    type=click.Choice([mode.value for mode in PermissionMode]),
+    help="Persist the workspace permission mode",
+)
+@click.option("--allow-shell", is_flag=True, help="Expose run_shell with per-command approval")
+@click.option("--data-dir", type=click.Path(), help="CodeHarness data directory")
+def interactive(
+    workspace: str | None,
+    model: str | None,
+    permission_mode: str | None,
+    allow_shell: bool,
+    data_dir: str | None,
+) -> None:
+    """Start an interactive multi-turn session."""
+    if allow_shell and permission_mode not in {None, PermissionMode.TRUSTED.value}:
+        raise click.ClickException("--allow-shell requires --permission-mode trusted")
 
-        if not db_path.exists():
-            console.print("[yellow]No sessions found (database doesn't exist)[/yellow]")
-            return
+    async def run_interactive() -> None:
+        from codeharness.cli.interactive import InteractiveSession, show_welcome
 
-        db = Database(db_path)
-        await db.initialize()
+        async with open_cli_runtime(
+            _workspace_path(workspace),
+            data_dir=_data_dir(data_dir),
+            model_ref=model,
+            permission_mode=_permission_mode(permission_mode),
+            allow_shell=allow_shell,
+        ) as runtime:
+            _render_events(runtime)
+            show_welcome()
+            console.print(f"Workspace: {runtime.workspace.root_path}")
+            console.print(f"Model: {runtime.selected_model.model.display_name}")
+            state = InteractiveSession(
+                runtime.service,
+                Path(runtime.workspace.root_path),
+                runtime.workspace.id,
+            )
 
+            async def create_run(user_message: str, session_id: str | None):
+                return await runtime.create_run(
+                    user_message=user_message,
+                    session_id=session_id,
+                )
+
+            await state.run(create_run=create_run)
+
+    try:
+        asyncio.run(run_interactive())
+    except (CliRuntimeError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+
+
+@cli.command()
+@click.option("--data-dir", type=click.Path(), help="CodeHarness data directory")
+def config(data_dir: str | None) -> None:
+    """Show non-secret database configuration."""
+    configured_data_dir = _data_dir(data_dir)
+    database_path = configured_data_dir / "app.db"
+    console.print(f"Data directory: {configured_data_dir}")
+    console.print(f"Database: {database_path}")
+    if not database_path.exists():
+        console.print("[yellow]Database has not been created[/yellow]")
+        return
+
+    async def show_config() -> None:
+        database = Database(database_path)
+        await database.initialize()
         try:
-            async with db.get_session() as db_session:
-                session_repo = SessionRepository(db_session)
-                sessions_list = await session_repo.list_by_workspace("default", limit=limit)
-                display_session_list(sessions_list)
+            async with database.get_session() as session:
+                providers = await ProviderRepository(session).list()
+                models = await ModelConfigurationRepository(session).list(enabled_only=True)
+                default_model = await ModelConfigurationRepository(session).get_default()
         finally:
-            await db.close()
+            await database.close()
+        console.print(f"Enabled providers: {sum(provider.enabled for provider in providers)}")
+        console.print(f"Enabled models: {len(models)}")
+        console.print(f"Default model: {default_model.model_id if default_model else '(none)'}")
 
-    asyncio.run(list_sessions())
-
-
-@cli.command()
-@click.argument("run_id")
-def resume(run_id: str) -> None:
-    """
-    Resume an interrupted session.
-
-    Continues a previous conversation using its session ID.
-    Use 'codeharness sessions' to see available sessions.
-    """
-    click.echo("Resume command:")
-    click.echo(f"  Session ID: {run_id}")
-    click.echo("")
-    click.echo("Note: Full resume with ServiceV2 coming soon!")
-    click.echo("For now, use 'codeharness interactive' for multi-turn conversations.")
-
-
-@cli.command()
-def config() -> None:
-    """Configure CodeHarness."""
-    click.echo("Config not yet implemented")
+    asyncio.run(show_config())
 
 
 if __name__ == "__main__":

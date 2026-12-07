@@ -141,6 +141,105 @@ export interface ProviderMutation {
   enabled?: boolean;
 }
 
+export interface MemoryModelOption {
+  id: string;
+  model_id: string;
+  display_name: string;
+  provider_id: string;
+  provider_name: string;
+  is_default: boolean;
+}
+
+export interface MemorySettings {
+  id: string;
+  enabled: boolean;
+  embedding_model_config_id: string | null;
+  embedding_dimensions: number | null;
+  extraction_model_config_id: string | null;
+  user_scope_id: string;
+  embedding_models: MemoryModelOption[];
+  extraction_models: MemoryModelOption[];
+}
+
+export interface MemorySettingsMutation {
+  enabled?: boolean;
+  embedding_model_config_id?: string | null;
+  embedding_dimensions?: number | null;
+  extraction_model_config_id?: string | null;
+  user_scope_id?: string;
+}
+
+export interface EmbeddingProbeResult {
+  embedding_model_config_id: string;
+  embedding_dimensions: number;
+  settings: MemorySettings;
+}
+
+export interface MemoryRecord {
+  id: string;
+  workspace_id: string;
+  session_id: string | null;
+  scope: 'project' | 'user';
+  type: string;
+  content: string;
+  source: string | null;
+  source_run_id: string | null;
+  evidence_refs: string[];
+  status: 'candidate' | 'verified' | 'deprecated';
+  backend_id: string | null;
+  confidence: number | null;
+  applicable_conditions: string | null;
+  embedding_fingerprint: string | null;
+  version: number;
+  last_accessed_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+  score?: number;
+}
+
+export interface MemoryJob {
+  id: string;
+  workspace_id: string;
+  session_id: string;
+  run_id: string;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  attempts: number;
+  max_attempts: number;
+  error: string | null;
+  locked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryMetrics {
+  memories: {
+    candidate: number;
+    verified: number;
+    deprecated: number;
+    accessed: number;
+    access_coverage: number | null;
+  };
+  context: {
+    snapshots: number;
+    tokens_before: number;
+    tokens_after: number;
+    tokens_saved: number;
+  };
+  extraction: {
+    pending: number;
+    processing: number;
+    completed: number;
+    failed: number;
+    average_latency_ms: number | null;
+  };
+  tasks: {
+    completed: number;
+    failed: number;
+    success_rate: number | null;
+  };
+}
+
 export interface CreateWorkspaceRequest {
   name: string;
   root_path: string;

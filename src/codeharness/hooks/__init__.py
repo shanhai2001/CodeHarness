@@ -1,4 +1,6 @@
 """Hook system for intercepting and extending behavior."""
+import asyncio
+import importlib
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Coroutine
@@ -70,7 +72,7 @@ class Hook:
 
         # Handle both sync and async handlers
         if result is not None:
-            await result
+            await asyncio.wait_for(result, timeout=self.timeout)
 
 
 class HookRegistry:
@@ -139,6 +141,8 @@ class HookRegistry:
         for hook in hooks:
             try:
                 await hook.execute(context)
+            except TimeoutError:
+                context.set(f"hook_timeout_{hook.name}", True)
             except Exception as e:
                 # Log error but continue with other hooks
                 context.set(f"hook_error_{hook.name}", str(e))
@@ -148,6 +152,32 @@ class HookRegistry:
     def clear(self) -> None:
         """Clear all hooks."""
         self._hooks.clear()
+
+    def load_python_hooks(self, configurations: list[dict[str, Any]]) -> int:
+        """Load user-trusted Python hook classes from explicit configuration."""
+        loaded = 0
+        for config in configurations:
+            if not config.get("enabled", True) or config.get("type") != "python":
+                continue
+            module = importlib.import_module(str(config["module"]))
+            hook_class = getattr(module, str(config["class"]))
+            instance = hook_class()
+            timeout = float(config.get("timeout", 10))
+            for event_name in config.get("events", []):
+                event = HookEvent(str(event_name))
+                handler = getattr(instance, str(event_name), None)
+                if handler is None:
+                    continue
+                self.register(
+                    Hook(
+                        name=f"{config['name']}:{event_name}",
+                        event=event,
+                        handler=handler,
+                        timeout=timeout,
+                    )
+                )
+                loaded += 1
+        return loaded
 
 
 # Built-in hooks

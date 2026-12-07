@@ -16,6 +16,10 @@
 - [目录选择器请求路径](directory-picker-api.md) - 避免 API 前缀重复及异步目录请求乱序
 - [Web 请求恢复机制](web-request-recovery.md) - 网络中断、持久回答、跨进程恢复与状态未知处理
 
+## 记忆与上下文
+
+- [长短期记忆实现约束](short-long-term-memory.md) - 压缩边界、工具结果转存、Mem0 staging 与作用域隔离
+
 ## 待补充
 
 - Bug 和陷阱

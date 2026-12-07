@@ -245,14 +245,17 @@ class ModelRegistry:
         capabilities = raw.get("capabilities") if isinstance(raw.get("capabilities"), dict) else {}
         limit = raw.get("limit") if isinstance(raw.get("limit"), dict) else {}
         metadata: dict[str, Any] = {}
+        if isinstance(raw.get("type"), str):
+            metadata["type"] = raw["type"]
         if isinstance(raw.get("name"), str):
             metadata["name"] = raw["name"]
         if isinstance(limit.get("context"), int):
             metadata["context_window"] = limit["context"]
         if isinstance(limit.get("output"), int):
             metadata["max_output_tokens"] = limit["output"]
+        raw_modalities = raw.get("modalities") if isinstance(raw.get("modalities"), dict) else {}
         for field in ("input", "output"):
-            modalities = raw.get(f"{field}_modalities")
+            modalities = raw.get(f"{field}_modalities", raw_modalities.get(field))
             if isinstance(modalities, list):
                 metadata[f"{field}_modalities"] = modalities
         tools = capabilities.get("tools")

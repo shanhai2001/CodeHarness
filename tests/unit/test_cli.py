@@ -1,4 +1,6 @@
-"""Basic CLI smoke test."""
+"""CLI smoke tests."""
+from pathlib import Path
+
 from click.testing import CliRunner
 
 from codeharness.cli.main import cli
@@ -9,22 +11,46 @@ def test_cli_version():
     runner = CliRunner()
     result = runner.invoke(cli, ["--version"])
     assert result.exit_code == 0
-    assert "0.2.0" in result.output
+    assert "0.7.0" in result.output
 
 
-def test_cli_start_with_prompt():
-    """Test start command with prompt (fails without API key, which is expected)."""
+def test_cli_start_with_prompt_reports_missing_database_model(tmp_path: Path):
+    """The CLI reports missing database configuration instead of legacy env settings."""
     runner = CliRunner()
-    result = runner.invoke(cli, ["start", "test prompt"])
-    # Will fail because no API key set, but that's OK for this test
-    assert "test prompt" in result.output or "OPENAI_API_KEY" in result.output
+    result = runner.invoke(
+        cli,
+        ["start", "test prompt", "--data-dir", str(tmp_path)],
+    )
+    assert result.exit_code == 1
+    assert "No enabled model is configured" in result.output
 
 
-def test_cli_start_no_prompt():
-    """Test start command without prompt asks for input."""
+def test_cli_start_no_prompt_asks_for_input(tmp_path: Path):
+    """The start command prompts when no prompt argument is provided."""
     runner = CliRunner()
-    # Provide input via stdin
-    result = runner.invoke(cli, ["start"], input="test input\n")
-    # Should either process or complain about API key
-    assert result.exit_code in [0, 1]  # 1 is OK if API key missing
-    assert "test input" in result.output or "OPENAI_API_KEY" in result.output
+    result = runner.invoke(
+        cli,
+        ["start", "--data-dir", str(tmp_path)],
+        input="test input\n",
+    )
+    assert result.exit_code == 1
+    assert "No enabled model is configured" in result.output
+
+
+def test_cli_rejects_shell_without_trusted_mode(tmp_path: Path):
+    """Shell exposure cannot be enabled in a non-trusted workspace."""
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        [
+            "start",
+            "test prompt",
+            "--allow-shell",
+            "--permission-mode",
+            "workspace-write",
+            "--data-dir",
+            str(tmp_path),
+        ],
+    )
+    assert result.exit_code == 1
+    assert "--allow-shell requires --permission-mode trusted" in result.output

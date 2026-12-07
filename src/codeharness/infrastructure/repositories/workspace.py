@@ -1,5 +1,4 @@
 """Repository for workspace data access."""
-from datetime import datetime
 from typing import Protocol
 
 from sqlalchemy import select, update
@@ -26,6 +25,14 @@ class WorkspaceRepositoryProtocol(Protocol):
 
     async def list(self, include_archived: bool = False) -> list[Workspace]:
         """List all workspaces."""
+        ...
+
+    async def update_permission(
+        self,
+        workspace_id: str,
+        permission_mode: PermissionMode,
+    ) -> bool:
+        """Update a workspace's permission mode."""
         ...
 
 
@@ -111,3 +118,17 @@ class WorkspaceRepository:
             )
             for row in rows
         ]
+
+    async def update_permission(
+        self,
+        workspace_id: str,
+        permission_mode: PermissionMode,
+    ) -> bool:
+        """Update a workspace's permission mode."""
+        result = await self._session.execute(
+            update(WorkspaceTable)
+            .where(WorkspaceTable.id == workspace_id)
+            .values(permission_mode=permission_mode.value)
+            .returning(WorkspaceTable.id)
+        )
+        return result.scalar_one_or_none() is not None

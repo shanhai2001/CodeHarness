@@ -1,4 +1,6 @@
 """Built-in tools for file and workspace operations."""
+import os
+import subprocess
 from typing import Any
 
 from codeharness.workspace.filesystem import FileSystem
@@ -14,7 +16,11 @@ class AskUserTool:
         "type": "object",
         "properties": {
             "question": {"type": "string", "minLength": 1, "maxLength": 2000},
-            "kind": {"type": "string", "enum": ["text", "single_choice", "multi_choice"], "default": "text"},
+            "kind": {
+                "type": "string",
+                "enum": ["text", "single_choice", "multi_choice", "approval"],
+                "default": "text",
+            },
             "options": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 20, "default": []},
         },
         "required": ["question"],
@@ -29,8 +35,17 @@ class AskUserTool:
             valid = isinstance(answer, str) and bool(answer.strip())
         elif kind == "single_choice":
             valid = isinstance(answer, str) and answer in options
-        else:
+        elif kind == "multi_choice":
             valid = isinstance(answer, list) and bool(answer) and all(isinstance(x, str) and x in options for x in answer) and len(set(answer)) == len(answer)
+        else:
+            valid = (
+                isinstance(answer, bool)
+                or (
+                    isinstance(answer, str)
+                    and answer.strip().lower()
+                    in {"approve", "approved", "allow", "批准", "允许", "拒绝", "reject", "deny"}
+                )
+            )
         if not valid:
             return ToolResult(status="error", error="Invalid user answer")
         return ToolResult(status="success", content=answer)
@@ -236,7 +251,90 @@ class GrepTool:
         return ToolResult(status="success", content=result)
 
 
-def create_builtin_tools(filesystem: FileSystem) -> list:
+class RunShellTool:
+    """Execute a shell command after explicit authorization."""
+
+    name = "run_shell"
+    description = "Run a shell command in the workspace after explicit user approval"
+    parameters = {
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "minLength": 1, "maxLength": 10000},
+            "cwd": {"type": "string", "default": "."},
+            "timeout": {"type": "integer", "minimum": 1, "maximum": 120, "default": 120},
+        },
+        "required": ["command"],
+        "additionalProperties": False,
+    }
+
+    _SENSITIVE_MARKERS = (
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "CREDENTIAL",
+        "AUTH",
+        "COOKIE",
+    )
+
+    def __init__(self, filesystem: FileSystem) -> None:
+        self.filesystem = filesystem
+
+    def _safe_environment(self) -> dict[str, str]:
+        allowed_exact = {"PATH", "HOME", "LANG", "TERM", "TMPDIR", "USER", "SHELL"}
+        environment = {}
+        for key, value in os.environ.items():
+            if key in allowed_exact or key.startswith("LC_"):
+                environment[key] = value
+            elif key.startswith("CODEHARNESS_") and not any(
+                marker in key.upper() for marker in self._SENSITIVE_MARKERS
+            ):
+                environment[key] = value
+        return environment
+
+    def execute(self, arguments: dict[str, Any], context: dict[str, Any]) -> ToolResult:
+        command = arguments["command"]
+        cwd = self.filesystem.validate_path(arguments.get("cwd", "."))
+        timeout = arguments.get("timeout", 120)
+        if not cwd.is_dir():
+            return ToolResult(status="error", error=f"Command cwd is not a directory: {cwd}")
+
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=cwd,
+                env=self._safe_environment(),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                shell=True,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return ToolResult(
+                status="error",
+                error=f"Command timed out after {timeout} seconds",
+            )
+        except OSError as error:
+            return ToolResult(status="error", error=f"Failed to start command: {error}")
+
+        output_limit = 1024 * 1024
+        stdout = completed.stdout[:output_limit]
+        stderr = completed.stderr[:output_limit]
+        content = {
+            "status": "success" if completed.returncode == 0 else "error",
+            "exit_code": completed.returncode,
+            "stdout": stdout,
+            "stderr": stderr,
+            "truncated": len(completed.stdout) > output_limit or len(completed.stderr) > output_limit,
+        }
+        if completed.returncode == 0:
+            return ToolResult(status="success", content=content)
+        error = stderr.strip() or stdout.strip() or f"Command exited with code {completed.returncode}"
+        return ToolResult(status="error", error=error, content=content)
+
+
+def create_builtin_tools(filesystem: FileSystem, *, allow_shell: bool = False) -> list:
     """
     Create all built-in tools for a workspace.
 
@@ -246,10 +344,13 @@ def create_builtin_tools(filesystem: FileSystem) -> list:
     Returns:
         List of tool instances
     """
-    return [
+    tools = [
         ReadFileTool(filesystem),
         WriteFileTool(filesystem),
         EditFileTool(filesystem),
         ListFilesTool(filesystem),
         GrepTool(filesystem),
     ]
+    if allow_shell:
+        tools.append(RunShellTool(filesystem))
+    return tools

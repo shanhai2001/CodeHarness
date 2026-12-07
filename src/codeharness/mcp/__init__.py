@@ -8,6 +8,8 @@ from typing import Any, AsyncIterator
 
 import httpx
 
+from codeharness.workspace.tools import ToolRegistry, ToolResult
+
 
 class McpTransportType(Enum):
     """MCP transport types."""
@@ -133,6 +135,15 @@ class McpClient:
         if self._http_client:
             await self._http_client.aclose()
             self._http_client = None
+
+    async def __aenter__(self):
+        """Connect the client for use in an async context manager."""
+        await self.connect()
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        """Disconnect the client when leaving an async context manager."""
+        await self.disconnect()
 
     async def list_resources(self) -> list[McpResource]:
         """
@@ -289,7 +300,15 @@ class McpClient:
         await self._process.stdin.drain()
 
         # Read response
-        response_line = await self._process.stdout.readline()
+        try:
+            response_line = await asyncio.wait_for(
+                self._process.stdout.readline(),
+                timeout=self.config.timeout,
+            )
+        except TimeoutError as error:
+            raise RuntimeError("MCP stdio request timed out") from error
+        if len(response_line) > 1024 * 1024:
+            raise RuntimeError("MCP response exceeded 1MB")
         response = json.loads(response_line.decode())
 
         if "error" in response:
@@ -312,15 +331,47 @@ class McpClient:
 
         return data.get("result", {})
 
-    async def __aenter__(self):
-        """Context manager entry."""
-        await self.connect()
-        return self
 
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        """Context manager exit."""
-        await self.disconnect()
+class McpToolAdapter:
+    """Expose one untrusted MCP tool through the unified tool executor."""
 
+    external_source = "mcp"
+
+    def __init__(
+        self,
+        *,
+        server_name: str,
+        tool: McpTool,
+        client: McpClient,
+    ) -> None:
+        self.server_name = server_name
+        self.name = f"mcp__{server_name}__{tool.name}".replace("-", "_")
+        self.description = (
+            f"[Untrusted MCP server: {server_name}] {tool.description or tool.name}"
+        )
+        self.parameters = tool.input_schema
+        self.remote_name = tool.name
+        self.client = client
+        self.external_untrusted = not client.config.trusted
+        self.trust_reason = f"MCP tool '{self.remote_name}' from '{server_name}' requires approval"
+
+    async def execute(self, arguments: dict[str, Any], context: dict[str, Any]) -> ToolResult:
+        try:
+            content = await self.client.call_tool(self.remote_name, arguments)
+        except Exception as error:
+            return ToolResult(status="error", error=f"MCP tool failed: {error}")
+        serialized = json.dumps(content, ensure_ascii=False)
+        if len(serialized.encode("utf-8")) > 1024 * 1024:
+            return ToolResult(status="error", error="MCP tool response exceeded 1MB")
+        return ToolResult(
+            status="success",
+            content={
+                "untrusted": True,
+                "server": self.server_name,
+                "tool": self.remote_name,
+                "content": content,
+            },
+        )
 
 class McpClientManager:
     """Manage multiple MCP clients."""
@@ -359,6 +410,21 @@ class McpClientManager:
             except ConnectionError:
                 # Log but continue
                 pass
+
+    async def register_tools(self, registry: ToolRegistry) -> int:
+        """Discover and register tools from all connected servers."""
+        registered = 0
+        for server_name, client in self._clients.items():
+            for tool in await client.list_tools():
+                registry.register(
+                    McpToolAdapter(
+                        server_name=server_name,
+                        tool=tool,
+                        client=client,
+                    )
+                )
+                registered += 1
+        return registered
 
     async def disconnect_all(self) -> None:
         """Disconnect all clients."""

@@ -180,3 +180,126 @@ class ConfiguredModel:
     metadata: dict[str, Any] | None
     created_at: datetime
     updated_at: datetime
+
+
+class MemoryStatus(str, Enum):
+    """Lifecycle of a workspace memory."""
+
+    CANDIDATE = "candidate"
+    VERIFIED = "verified"
+    DEPRECATED = "deprecated"
+
+
+class MemoryScope(str, Enum):
+    """Authorization scope for a long-term memory."""
+
+    PROJECT = "project"
+    USER = "user"
+
+
+@dataclass
+class Memory:
+    """Long-term memory metadata stored in the application database."""
+
+    id: str
+    workspace_id: str
+    session_id: str | None
+    scope: MemoryScope
+    scope_id: str
+    type: str
+    content: str
+    source: str | None
+    source_run_id: str | None
+    evidence_refs: list[str]
+    status: MemoryStatus
+    backend_id: str | None
+    confidence: float | None
+    applicable_conditions: str | None
+    embedding_fingerprint: str | None
+    version: int
+    last_accessed_at: datetime | None
+    expires_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class MemoryJobStatus(str, Enum):
+    """Durable lifecycle for a completed-run memory extraction job."""
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+@dataclass
+class MemoryJob:
+    """Idempotent extraction queue entry."""
+
+    id: str
+    workspace_id: str
+    session_id: str
+    run_id: str
+    status: MemoryJobStatus
+    attempts: int
+    max_attempts: int
+    error: str | None
+    locked_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass
+class MemorySettings:
+    """Database-backed long-term memory configuration."""
+
+    id: str
+    enabled: bool
+    embedding_model_config_id: str | None
+    embedding_dimensions: int | None
+    extraction_model_config_id: str | None
+    user_scope_id: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass
+class ContextSnapshot:
+    """Persisted compacted conversation state."""
+
+    id: str
+    session_id: str
+    run_id: str
+    summary: str | None
+    snapshot_data: str
+    source_message_count: int
+    first_kept_message_index: int | None
+    previous_snapshot_id: str | None
+    tokens_before: int | None
+    tokens_after: int | None
+    model_id: str | None
+    schema_version: int
+    created_at: datetime
+
+
+@dataclass
+class StoredSkill:
+    """Installed immutable skill definition."""
+
+    id: str
+    name: str
+    version: str
+    definition: dict[str, Any]
+    installed_at: datetime
+
+
+@dataclass
+class StoredMcpServer:
+    """Persisted MCP server connection."""
+
+    id: str
+    name: str
+    config: dict[str, Any]
+    trusted: bool
+    enabled: bool
+    created_at: datetime

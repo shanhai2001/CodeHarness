@@ -1,6 +1,9 @@
 """LangGraph nodes for agent execution."""
-from datetime import datetime
+import inspect
+import json
 from contextlib import aclosing
+from datetime import datetime
+
 from langgraph.types import interrupt
 
 from codeharness.agent.events import Event, EventBus, EventType
@@ -9,12 +12,45 @@ from codeharness.agent.langchain_utils import (
     model_message_to_langchain,
 )
 from codeharness.agent.model import ModelMessage, ModelProvider, ModelResponse
-from codeharness.agent.session_manager import ContextWindowManager
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutor
-from codeharness.agent.tool_parser import parse_tool_calls, tool_definition_to_openai, validate_tool_arguments
-from codeharness.workspace.tools import ToolDefinition
-from codeharness.workspace.tools import ToolRegistry
+from codeharness.agent.tool_parser import (
+    parse_tool_calls,
+    tool_definition_to_openai,
+    validate_tool_arguments,
+)
+from codeharness.context.manager import ContextManager
+from codeharness.context.offloading import ToolResultStore
+from codeharness.context.token_counter import BudgetPlanner, TokenCounter
+from codeharness.hooks import HookEvent, HookRegistry
+from codeharness.workspace.tools import (
+    ToolCall,
+    ToolDefinition,
+    ToolRegistry,
+    ToolResult,
+)
+
+
+def is_context_limit_error(error: Exception) -> bool:
+    """Recognize definitive provider context-length rejections only."""
+    code = str(getattr(error, "code", "") or "").lower()
+    status_code = getattr(error, "status_code", None)
+    text = str(error).lower()
+    if code in {
+        "context_length_exceeded",
+        "input_too_long",
+        "prompt_too_long",
+    }:
+        return True
+    markers = (
+        "maximum context length",
+        "context length exceeded",
+        "context window",
+        "input is too long",
+        "prompt is too long",
+        "too many tokens",
+    )
+    return status_code == 400 and any(marker in text for marker in markers)
 
 
 async def model_node(
@@ -23,6 +59,9 @@ async def model_node(
     tool_registry: ToolRegistry,
     event_bus: EventBus,
     stream_model: bool = False,
+    context_window: int = 8000,
+    hook_registry: HookRegistry | None = None,
+    context_manager: ContextManager | None = None,
 ) -> dict:
     """
     Call the LLM model with current state.
@@ -36,8 +75,38 @@ async def model_node(
     Returns:
         State updates (messages, pending_tool_calls, etc.)
     """
-    if ContextWindowManager(max_tokens=8000).should_trim(state["messages"]):
-        raise ValueError("Estimated context exceeds the token budget; no messages were discarded")
+    tool_definitions = tool_registry.list_tools()
+    context_messages = state.get("context_messages") or state.get("messages") or []
+    if hook_registry is not None:
+        hook_context = await hook_registry.trigger(
+            HookEvent.BEFORE_MODEL_CALL,
+            {
+                "run_id": state["run_id"],
+                "session_id": state["session_id"],
+                "messages": context_messages,
+                "tools": tool_definitions,
+                "iteration": state["iteration"],
+            },
+        )
+        state_messages = hook_context.get("messages", context_messages)
+        tool_definitions = hook_context.get("tools", tool_definitions)
+    else:
+        state_messages = context_messages
+    if context_manager is not None:
+        prepared = await context_manager.prepare(
+            state_messages,
+            tool_definitions,
+            session_id=state["session_id"],
+            run_id=state["run_id"],
+        )
+        state_messages = prepared.messages
+    else:
+        token_counter = TokenCounter(getattr(model_provider, "model", "gpt-4o"))
+        BudgetPlanner(context_window=context_window).require_fit(
+            state_messages,
+            tool_definitions,
+            token_counter,
+        )
 
     # Publish event
     event_bus.publish(
@@ -49,25 +118,94 @@ async def model_node(
     )
 
     # Convert LangChain messages to ModelMessage for our provider
-    model_messages = [langchain_to_model_message(msg) for msg in state["messages"]]
+    model_messages = [langchain_to_model_message(msg) for msg in state_messages]
 
     # Get tool definitions
-    tool_definitions = tool_registry.list_tools()
     openai_tools = [tool_definition_to_openai(td) for td in tool_definitions]
 
-    # Call model
-    if stream_model:
+    # Provider-side context limits can be lower than directory metadata. A
+    # definitive rejection is safe to retry once after forced compaction because
+    # no completion was produced.
+    for attempt in range(2):
         response = None
-        async with aclosing(model_provider.stream_response(messages=model_messages, tools=openai_tools or None)) as stream:
-            async for item in stream:
-                if isinstance(item, str):
-                    event_bus.publish(Event(type=EventType.MODEL_STREAM_CHUNK, timestamp=datetime.utcnow(), data={"run_id": state["run_id"], "text": item}))
-                elif isinstance(item, ModelResponse):
-                    response = item
-        if response is None:
-            raise ValueError("Model stream ended without a complete response")
-    else:
-        response = await model_provider.generate(messages=model_messages, tools=openai_tools or None)
+        chunks_emitted = False
+        try:
+            if stream_model:
+                async with aclosing(
+                    model_provider.stream_response(
+                        messages=model_messages,
+                        tools=openai_tools or None,
+                    )
+                ) as stream:
+                    async for item in stream:
+                        if isinstance(item, str):
+                            chunks_emitted = True
+                            event_bus.publish(
+                                Event(
+                                    type=EventType.MODEL_STREAM_CHUNK,
+                                    timestamp=datetime.utcnow(),
+                                    data={
+                                        "run_id": state["run_id"],
+                                        "text": item,
+                                    },
+                                )
+                            )
+                        elif isinstance(item, ModelResponse):
+                            response = item
+                if response is None:
+                    raise ValueError(
+                        "Model stream ended without a complete response"
+                    )
+            else:
+                response = await model_provider.generate(
+                    messages=model_messages,
+                    tools=openai_tools or None,
+                )
+            break
+        except Exception as error:
+            if (
+                attempt > 0
+                or chunks_emitted
+                or context_manager is None
+                or not is_context_limit_error(error)
+            ):
+                raise
+            retried = await context_manager.prepare(
+                state_messages,
+                tool_definitions,
+                session_id=state["session_id"],
+                run_id=state["run_id"],
+                force=True,
+            )
+            if retried.compaction is None or not retried.compaction.compacted:
+                raise
+            state_messages = retried.messages
+            model_messages = [
+                langchain_to_model_message(message)
+                for message in state_messages
+            ]
+            event_bus.publish(
+                Event(
+                    type=EventType.MODEL_STARTED,
+                    timestamp=datetime.utcnow(),
+                    data={
+                        "run_id": state["run_id"],
+                        "iteration": state["iteration"],
+                        "retry": 1,
+                    },
+                )
+            )
+
+    if hook_registry is not None:
+        response_context = await hook_registry.trigger(
+            HookEvent.AFTER_MODEL_CALL,
+            {
+                "run_id": state["run_id"],
+                "response": response,
+                "content": response.content,
+            },
+        )
+        response = response_context.get("response", response)
 
     # Create assistant message
     assistant_message = ModelMessage(
@@ -105,6 +243,7 @@ async def model_node(
 
     return {
         "messages": [lc_assistant_message],
+        "context_messages": [*state_messages, lc_assistant_message],
         "pending_tool_calls": tool_calls,
         "total_tokens": total_tokens,
         "iteration": state["iteration"] + 1,
@@ -115,6 +254,8 @@ async def tool_node(
     state: AgentState,
     tool_executor: ToolExecutor,
     event_bus: EventBus,
+    hook_registry: HookRegistry | None = None,
+    tool_result_store: ToolResultStore | None = None,
 ) -> dict:
     """
     Execute pending tool calls.
@@ -128,9 +269,26 @@ async def tool_node(
         State updates (messages, pending_tool_calls cleared)
     """
     tool_messages = []
+    context_messages = state.get("context_messages") or state.get("messages") or []
 
     # Allow a checkpoint between tools before an interrupt can occur.
     for tool_call in state["pending_tool_calls"][:1]:
+        if hook_registry is not None:
+            hook_context = await hook_registry.trigger(
+                HookEvent.BEFORE_TOOL_CALL,
+                {
+                    "run_id": state["run_id"],
+                    "tool_call_id": tool_call.id,
+                    "tool_name": tool_call.name,
+                    "arguments": tool_call.arguments,
+                    "timestamp": datetime.utcnow(),
+                },
+            )
+            tool_call = ToolCall(
+                id=tool_call.id,
+                name=tool_call.name,
+                arguments=hook_context.get("arguments", tool_call.arguments),
+            )
         # Publish start event
         event_bus.publish(
             Event(
@@ -144,8 +302,45 @@ async def tool_node(
             )
         )
 
-        context = {"run_id": state["run_id"], "session_id": state["session_id"]}
-        if tool_call.name == "ask_user" and tool_executor.authorize(tool_call, state["workspace_id"]).action == "allow":
+        context = {
+            "run_id": state["run_id"],
+            "session_id": state["session_id"],
+            "workspace_id": state["workspace_id"],
+        }
+        decision = tool_executor.authorize(tool_call, state["workspace_id"])
+        if inspect.isawaitable(decision):
+            decision = await decision
+        if decision.action == "ask":
+            requested_command = tool_call.arguments.get("command")
+            detail = (
+                str(requested_command)
+                if requested_command
+                else f"{tool_call.name} {json.dumps(tool_call.arguments, ensure_ascii=False)}"
+            )
+            approval = interrupt(
+                {
+                    "tool_call_id": tool_call.id,
+                    "kind": "approval",
+                    "question": f"是否批准执行以下操作？\n\n{detail}",
+                    "options": ["批准", "拒绝"],
+                    "reason": decision.reason,
+                }
+            )
+            approved = approval is True or (
+                isinstance(approval, str)
+                and approval.strip().lower()
+                in {"approve", "approved", "allow", "批准", "允许"}
+            )
+            if not approved:
+                result = ToolResult(status="error", error="User rejected shell command")
+            else:
+                result = await tool_executor.execute(
+                    tool_call,
+                    workspace_id=state["workspace_id"],
+                    context=context,
+                    approved=True,
+                )
+        elif tool_call.name == "ask_user" and decision.action == "allow":
             tool = tool_executor.tool_registry.get("ask_user")
             try:
                 question = validate_tool_arguments(ToolDefinition(tool.name, tool.description, tool.parameters), tool_call.arguments)
@@ -155,13 +350,44 @@ async def tool_node(
                 question = None
             if question is not None:
                 context["user_answer"] = interrupt({"tool_call_id": tool_call.id, **question})
+            result = await tool_executor.execute(
+                tool_call,
+                workspace_id=state["workspace_id"],
+                context=context,
+            )
+        else:
+            result = await tool_executor.execute(
+                tool_call,
+                workspace_id=state["workspace_id"],
+                context=context,
+            )
 
-        # Execute tool
-        result = await tool_executor.execute(
-            tool_call,
-            workspace_id=state["workspace_id"],
-            context=context,
-        )
+        if hook_registry is not None:
+            result_context = await hook_registry.trigger(
+                HookEvent.AFTER_TOOL_CALL if result.status == "success" else HookEvent.TOOL_FAILED,
+                {
+                    "run_id": state["run_id"],
+                    "tool_call_id": tool_call.id,
+                    "tool_name": tool_call.name,
+                    "result": result.content,
+                    "error": result.error,
+                    "timestamp": datetime.utcnow(),
+                },
+            )
+            result = ToolResult(
+                status=result.status,
+                content=result_context.get("result", result.content),
+                error=result_context.get("error", result.error),
+            )
+
+        if tool_result_store is not None:
+            result = tool_result_store.maybe_offload(
+                session_id=state["session_id"],
+                run_id=state["run_id"],
+                tool_call_id=tool_call.id,
+                tool_name=tool_call.name,
+                result=result,
+            )
 
         # Create tool result message
         if result.status == "success":
@@ -204,6 +430,7 @@ async def tool_node(
 
     return {
         "messages": tool_messages,
+        "context_messages": [*context_messages, *tool_messages],
         "pending_tool_calls": state["pending_tool_calls"][1:],
     }
 

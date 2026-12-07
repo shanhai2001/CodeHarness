@@ -18,6 +18,10 @@ class AgentState(TypedDict):
     # Messages with automatic append behavior
     messages: Annotated[list[ModelMessage], add_messages]
 
+    # Budgeted view supplied to the model. Unlike messages, this value is
+    # replaced when compaction occurs while the original history is retained.
+    context_messages: list
+
     # Tool calls pending execution
     pending_tool_calls: list[ToolCall]
 

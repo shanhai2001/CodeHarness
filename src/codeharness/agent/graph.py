@@ -8,6 +8,9 @@ from codeharness.agent.model import ModelProvider
 from codeharness.agent.nodes import model_node, should_continue, tool_node
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutor
+from codeharness.context.manager import ContextManager
+from codeharness.context.offloading import ToolResultStore
+from codeharness.hooks import HookRegistry
 from codeharness.workspace.tools import ToolRegistry
 
 
@@ -21,6 +24,10 @@ class AgentGraphBuilder:
         tool_executor: ToolExecutor,
         event_bus: EventBus,
         stream_model: bool = False,
+        context_window: int = 8000,
+        hook_registry: HookRegistry | None = None,
+        tool_result_store: ToolResultStore | None = None,
+        context_manager: ContextManager | None = None,
     ) -> None:
         """
         Initialize graph builder.
@@ -36,6 +43,10 @@ class AgentGraphBuilder:
         self.tool_executor = tool_executor
         self.event_bus = event_bus
         self.stream_model = stream_model
+        self.context_window = context_window
+        self.hook_registry = hook_registry
+        self.tool_result_store = tool_result_store
+        self.context_manager = context_manager
 
     def build(self, checkpoint_path: str | None = None, checkpointer=None):
         """
@@ -57,12 +68,17 @@ class AgentGraphBuilder:
             tool_registry=self.tool_registry,
             event_bus=self.event_bus,
             stream_model=self.stream_model,
+            context_window=self.context_window,
+            hook_registry=self.hook_registry,
+            context_manager=self.context_manager,
         )
 
         tool_fn = partial(
             tool_node,
             tool_executor=self.tool_executor,
             event_bus=self.event_bus,
+            hook_registry=self.hook_registry,
+            tool_result_store=self.tool_result_store,
         )
 
         # Add nodes

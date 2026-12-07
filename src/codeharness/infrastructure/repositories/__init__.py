@@ -1,4 +1,14 @@
 """Repository exports."""
+from codeharness.infrastructure.repositories.memory import (
+    ContextSnapshotRepository,
+    MemoryJobRepository,
+    MemoryRepository,
+    MemorySettingsRepository,
+)
+from codeharness.infrastructure.repositories.extensions import (
+    McpServerRepository,
+    SkillRepository,
+)
 from codeharness.infrastructure.repositories.provider import (
     ModelConfigurationRepository,
     ProviderRepository,
@@ -28,4 +38,10 @@ __all__ = [
     "ToolExecutionRepositoryProtocol",
     "ProviderRepository",
     "ModelConfigurationRepository",
+    "MemoryRepository",
+    "MemorySettingsRepository",
+    "MemoryJobRepository",
+    "ContextSnapshotRepository",
+    "McpServerRepository",
+    "SkillRepository",
 ]

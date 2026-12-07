@@ -1,22 +1,23 @@
 """Tool executor with authorization and tracking."""
 import hashlib
+import inspect
 import json
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
+from codeharness.agent.tool_parser import validate_tool_arguments
 from codeharness.infrastructure.models import (
     PermissionMode,
     ToolExecution,
     ToolExecutionStatus,
 )
-from codeharness.infrastructure.repositories.tool_execution import ToolExecutionRepository
 from codeharness.infrastructure.repositories.durable_tool_execution import (
-    DurableToolExecutionRepository,
     ClaimResult,
+    DurableToolExecutionRepository,
 )
-from codeharness.agent.tool_parser import validate_tool_arguments
+from codeharness.infrastructure.repositories.tool_execution import ToolExecutionRepository
 from codeharness.workspace.tools import ToolCall, ToolDefinition, ToolRegistry, ToolResult
 
 
@@ -36,7 +37,12 @@ class ToolExecutorProtocol(Protocol):
     """Protocol for tool execution."""
 
     async def execute(
-        self, tool_call: ToolCall, workspace_id: str, context: dict[str, Any]
+        self,
+        tool_call: ToolCall,
+        workspace_id: str,
+        context: dict[str, Any],
+        *,
+        approved: bool = False,
     ) -> ToolResult:
         """Execute a tool call."""
         ...
@@ -55,6 +61,7 @@ class ToolExecutor:
         tool_execution_repo: ToolExecutionRepository | None = None,
         durable_tool_execution_repo: DurableToolExecutionRepository | None = None,
         permission_mode: PermissionMode = PermissionMode.READ_ONLY,
+        allow_shell: bool = False,
     ) -> None:
         """
         Initialize tool executor.
@@ -74,6 +81,7 @@ class ToolExecutor:
         self.tool_execution_repo = tool_execution_repo
         self.durable_tool_execution_repo = durable_tool_execution_repo
         self.permission_mode = PermissionMode(permission_mode)
+        self.allow_shell = allow_shell
 
     def authorize(self, tool_call: ToolCall, workspace_id: str) -> AuthzDecision:
         """
@@ -90,16 +98,41 @@ class ToolExecutor:
         if not self.tool_registry.has_tool(tool_call.name):
             return AuthzDecision(action="deny", reason=f"Unknown tool: {tool_call.name}")
 
-        if tool_call.name in {"read_file", "list_files", "grep", "ask_user"}:
+        if tool_call.name in {
+            "read_file",
+            "list_files",
+            "grep",
+            "ask_user",
+            "remember_memory",
+        }:
             return AuthzDecision(action="allow", reason="")
         if tool_call.name in {"write_file", "edit_file"}:
             if self.permission_mode in {PermissionMode.WORKSPACE_WRITE, PermissionMode.TRUSTED}:
                 return AuthzDecision(action="allow", reason="")
             return AuthzDecision(action="deny", reason="Workspace is read-only")
+        if tool_call.name == "run_shell":
+            if self.permission_mode != PermissionMode.TRUSTED:
+                return AuthzDecision(action="deny", reason="Shell commands require trusted mode")
+            if not self.allow_shell:
+                return AuthzDecision(action="deny", reason="Shell execution is not enabled")
+            return AuthzDecision(action="ask", reason="Shell command requires approval")
+        tool = self.tool_registry.get(tool_call.name)
+        if tool is not None and getattr(tool, "external_untrusted", False):
+            return AuthzDecision(
+                action="ask",
+                reason=getattr(tool, "trust_reason", "External tool requires approval"),
+            )
+        if tool is not None and getattr(tool, "external_source", None):
+            return AuthzDecision(action="allow", reason="")
         return AuthzDecision(action="deny", reason=f"Tool is not authorized: {tool_call.name}")
 
     async def execute(
-        self, tool_call: ToolCall, workspace_id: str, context: dict[str, Any]
+        self,
+        tool_call: ToolCall,
+        workspace_id: str,
+        context: dict[str, Any],
+        *,
+        approved: bool = False,
     ) -> ToolResult:
         """
         Execute a tool call with replay identity checking.
@@ -125,7 +158,9 @@ class ToolExecutor:
           - Different tool_call.id or run_id = new execution
         """
         decision = self.authorize(tool_call, workspace_id)
-        if decision.action != "allow":
+        if decision.action == "ask" and not approved:
+            return ToolResult(status="error", error=decision.reason)
+        if decision.action not in {"allow", "ask"}:
             return ToolResult(status="error", error=decision.reason)
 
         # Get tool
@@ -230,6 +265,8 @@ class ToolExecutor:
             # Execute tool
             try:
                 result = tool.execute(arguments, context)
+                if inspect.isawaitable(result):
+                    result = await result
 
                 # Record completion in independent transaction
                 commit_success = await self.durable_tool_execution_repo.record_completion(
@@ -305,7 +342,7 @@ class ToolExecutor:
                     try:
                         result_content = json.loads(existing.result) if existing.result else None
                         return ToolResult(status="success", content=result_content)
-                    except (json.JSONDecodeError, TypeError) as e:
+                    except (json.JSONDecodeError, TypeError):
                         # Corrupted result in database - fail closed
                         return ToolResult(
                             status="error",
@@ -344,6 +381,8 @@ class ToolExecutor:
         # Execute tool
         try:
             result = tool.execute(arguments, context)
+            if inspect.isawaitable(result):
+                result = await result
 
             if self.tool_execution_repo and execution_id:
                 await self.tool_execution_repo.complete(
