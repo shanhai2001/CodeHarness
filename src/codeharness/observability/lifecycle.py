@@ -394,6 +394,7 @@ def start(config: ObservabilityConfig, data_dir: Path) -> ObservabilityStatus:
             if not mlflow_adapter.initialize(
                 _tracking_store_uri(database),
                 config.experiment_name,
+                capture_content=config.capture_content,
             ):
                 return _set_status(
                     ObservabilityStatus(
@@ -491,7 +492,11 @@ def start(config: ObservabilityConfig, data_dir: Path) -> ObservabilityStatus:
                 timeout_seconds=config.startup_timeout_seconds,
             ):
                 raise RuntimeError("MLflow 未在限定时间内就绪")
-            if not mlflow_adapter.initialize(url, config.experiment_name):
+            if not mlflow_adapter.initialize(
+                url,
+                config.experiment_name,
+                capture_content=config.capture_content,
+            ):
                 raise RuntimeError("MLflow SDK 初始化失败")
             _runtime = _ManagedRuntime(
                 process=process,

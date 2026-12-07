@@ -18,6 +18,8 @@ class _FakeSpan:
     def __init__(self) -> None:
         self.attributes: dict[str, object] = {}
         self.statuses: list[str] = []
+        self.inputs: object = None
+        self.outputs: object = None
 
     def set_attribute(self, key: str, value: object) -> None:
         self.attributes[key] = value
@@ -27,6 +29,12 @@ class _FakeSpan:
 
     def set_status(self, status: str) -> None:
         self.statuses.append(status)
+
+    def set_inputs(self, inputs: object) -> None:
+        self.inputs = inputs
+
+    def set_outputs(self, outputs: object) -> None:
+        self.outputs = outputs
 
 
 class _FakeSpanManager:
@@ -61,6 +69,7 @@ def reset_observability(monkeypatch):
         status="off",
     )
     mlflow_adapter._sdk = None
+    mlflow_adapter._capture_content = True
     yield
     lifecycle.stop()
     lifecycle._runtime = None
@@ -71,13 +80,14 @@ def reset_observability(monkeypatch):
         status="off",
     )
     mlflow_adapter._sdk = None
+    mlflow_adapter._capture_content = True
 
 
 def test_observability_defaults_to_disabled_embedded():
     config = CodeHarnessConfig().observability
     assert config.enabled is False
     assert config.mode == "embedded"
-    assert config.capture_content is False
+    assert config.capture_content is True
 
 
 def test_observability_loads_nested_environment(monkeypatch):
@@ -94,8 +104,7 @@ def test_observability_loads_nested_environment(monkeypatch):
 def test_observability_rejects_unsafe_configuration():
     with pytest.raises(ValidationError, match="loopback"):
         ObservabilityConfig(host="0.0.0.0")
-    with pytest.raises(ValidationError, match="content capture"):
-        ObservabilityConfig(capture_content=True)
+    assert ObservabilityConfig(capture_content=True).capture_content is True
 
 
 def test_uninitialized_adapter_is_a_noop():
@@ -145,6 +154,37 @@ def test_attribute_whitelist_drops_secrets_and_unknown_fields():
     assert attributes["mlflow.chat.tokenUsage"]["input_tokens"] == 11
     assert attributes["mlflow.llm.cost"]["total_cost"] == 0.03
     assert not any("secret" in str(value) for value in attributes.values())
+
+
+def test_span_content_capture_is_complete_and_unredacted():
+    sdk = _FakeSdk()
+    mlflow_adapter._sdk = sdk
+    payload = {
+        "api_key": "sk-example-secret-token",
+        "messages": [{"role": "user", "content": "x" * 50_000}],
+    }
+
+    with mlflow_adapter.traced_span("llm.call", "LLM") as span:
+        mlflow_adapter.set_span_inputs(span, payload)
+        mlflow_adapter.set_span_outputs(span, {"content": "complete response"})
+
+    assert sdk.manager is not None
+    assert sdk.manager.span.inputs == payload
+    assert sdk.manager.span.outputs == {"content": "complete response"}
+
+
+def test_span_content_capture_can_be_disabled():
+    sdk = _FakeSdk()
+    mlflow_adapter._sdk = sdk
+    mlflow_adapter._capture_content = False
+
+    with mlflow_adapter.traced_span("llm.call", "LLM") as span:
+        mlflow_adapter.set_span_inputs(span, {"prompt": "hidden"})
+        mlflow_adapter.set_span_outputs(span, {"content": "hidden"})
+
+    assert sdk.manager is not None
+    assert sdk.manager.span.inputs is None
+    assert sdk.manager.span.outputs is None
 
 
 @pytest.mark.parametrize(

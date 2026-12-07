@@ -73,6 +73,49 @@ function useTraceWindow(spans: ObservabilitySpan[]) {
   }, [spans]);
 }
 
+function formatPayload(value: unknown): string {
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function PayloadBlock({ label, value }: { label: string; value: unknown }) {
+  const [copied, setCopied] = useState(false);
+  const text = useMemo(() => formatPayload(value), [value]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <section className="min-w-0 rounded-xl border border-[#e5e5e2] bg-white">
+      <div className="flex items-center justify-between border-b border-[#ececec] px-3 py-2">
+        <h4 className="text-[11px] font-semibold text-[#555]">{label}</h4>
+        <button
+          type="button"
+          onClick={copy}
+          className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[10px] text-[#777] transition hover:bg-[#f2f2ef]"
+        >
+          {copied ? <Check size={11} /> : <Clipboard size={11} />}
+          {copied ? '已复制' : '复制'}
+        </button>
+      </div>
+      <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words px-3 py-3 font-mono text-[11px] leading-5 text-[#444]">
+        {text}
+      </pre>
+    </section>
+  );
+}
+
 function SpanRow({
   span,
   traceStart,
@@ -188,6 +231,16 @@ function SpanRow({
               )}
             </div>
           </div>
+          {(span.inputs !== null && span.inputs !== undefined) || (span.outputs !== null && span.outputs !== undefined) ? (
+            <div className="mt-3 grid gap-3 xl:grid-cols-2">
+              {span.inputs !== null && span.inputs !== undefined && (
+                <PayloadBlock label="完整输入" value={span.inputs} />
+              )}
+              {span.outputs !== null && span.outputs !== undefined && (
+                <PayloadBlock label="完整输出" value={span.outputs} />
+              )}
+            </div>
+          ) : null}
         </div>
       )}
     </div>
@@ -360,7 +413,8 @@ export default function ObservabilityTraceDetail({
       </section>
 
       <p className="text-[11px] leading-5 text-[#999]">
-        为保护代码和对话内容，详情仅展示耗时、状态、模型、Token 和白名单元数据，不展示 Prompt、源码、工具参数或工具结果。
+        执行记录默认保存完整模型请求、模型响应、工具参数和工具结果；内容不做脱敏或截断，仅保存在本机 MLflow 数据库中。
+        启用完整采集前产生的旧记录可能只有元数据。
       </p>
     </div>
   );

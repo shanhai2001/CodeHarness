@@ -19,6 +19,7 @@ import type {
   ObservabilityRange,
   ObservabilityStatus,
   ObservabilitySummary,
+  ObservabilityTraceCleanupResult,
   ObservabilityTraceDetail,
   ObservabilityTracePage,
   ObservabilityTraceQuery,
@@ -82,6 +83,13 @@ export function getObservabilityTraces(query: ObservabilityTraceQuery) {
 export function getObservabilityTrace(traceId: string) {
   return agentRequest<ObservabilityTraceDetail>(
     `${API_BASE}/observability/traces/${encodeURIComponent(traceId)}`,
+  );
+}
+
+export function cleanupObservabilityTraces() {
+  return agentRequest<ObservabilityTraceCleanupResult>(
+    `${API_BASE}/observability/cleanup`,
+    { method: 'POST' },
   );
 }
 

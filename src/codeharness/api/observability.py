@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from codeharness.infrastructure.config import ObservabilityConfig
 from codeharness.observability.dto import (
     OverviewSummary,
+    TraceCleanupResult,
     TraceDetail,
     TracePage,
 )
@@ -61,11 +62,14 @@ def _current_service(
     return _query_service(tracking_uri, config_provider().experiment_name)
 
 
-async def _run_query(call: Callable[[], object]):
+async def _run_query(
+    call: Callable[[], object],
+    timeout_seconds: float = _QUERY_TIMEOUT_SECONDS,
+):
     try:
         return await asyncio.wait_for(
             asyncio.to_thread(call),
-            timeout=_QUERY_TIMEOUT_SECONDS,
+            timeout=timeout_seconds,
         )
     except TimeoutError as error:
         raise HTTPException(status_code=503, detail="监控查询超时，请稍后重试") from error
@@ -147,6 +151,16 @@ def make_observability_router(
     async def trace_detail(trace_id: str) -> TraceDetail:
         service = _current_service(data_dir_provider, config_provider)
         result = await _run_query(lambda: service.get_trace(trace_id))
+        return result  # type: ignore[return-value]
+
+    @router.post("/cleanup", response_model=TraceCleanupResult)
+    async def cleanup() -> TraceCleanupResult:
+        config = config_provider()
+        service = _current_service(data_dir_provider, config_provider)
+        result = await _run_query(
+            lambda: service.cleanup_traces(config.retention_days),
+            timeout_seconds=60.0,
+        )
         return result  # type: ignore[return-value]
 
     return router

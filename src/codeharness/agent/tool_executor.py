@@ -22,6 +22,8 @@ from codeharness.observability import (
     annotate,
     mark_error,
     record_tool_call,
+    set_span_inputs,
+    set_span_outputs,
     traced_span,
 )
 from codeharness.workspace.tools import ToolCall, ToolDefinition, ToolRegistry, ToolResult
@@ -426,12 +428,20 @@ class ToolExecutor:
         arguments: dict[str, Any],
         context: dict[str, Any],
     ) -> ToolResult:
-        """Run the actual tool once inside a metadata-only trace span."""
+        """Run the actual tool once inside a trace span with complete input and output."""
         with traced_span(
             f"tool.{tool.name}",
             "TOOL",
             error_code="TOOL_FAILED",
         ) as span:
+            set_span_inputs(
+                span,
+                {
+                    "tool": tool.name,
+                    "call_id": tool_call.id,
+                    "arguments": arguments,
+                },
+            )
             annotate(
                 span,
                 **{
@@ -443,10 +453,25 @@ class ToolExecutor:
                 result = tool.execute(arguments, context)
                 if inspect.isawaitable(result):
                     result = await result
-            except Exception:
+            except Exception as error:
                 record_tool_call(tool.name, "error")
+                set_span_outputs(
+                    span,
+                    {
+                        "status": "error",
+                        "error": str(error),
+                    },
+                )
                 raise
             record_tool_call(tool.name, result.status)
+            set_span_outputs(
+                span,
+                {
+                    "status": result.status,
+                    "content": result.content,
+                    "error": result.error,
+                },
+            )
             annotate(
                 span,
                 **{

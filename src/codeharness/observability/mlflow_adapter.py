@@ -1,17 +1,21 @@
 """Fail-open MLflow tracing adapter used at shared execution boundaries."""
 import asyncio
+import base64
 import contextlib
 import logging
 import os
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, is_dataclass
+from enum import Enum
+from pathlib import Path
 from typing import Any
 
 log = logging.getLogger(__name__)
 
 _sdk: Any | None = None
+_capture_content = True
 _lock = threading.RLock()
 _metrics: ContextVar["TraceMetrics | None"] = ContextVar(
     "codeharness_trace_metrics",
@@ -72,15 +76,21 @@ _STRING_ATTRIBUTES = frozenset(
 )
 
 
-def initialize(tracking_uri: str, experiment_name: str) -> bool:
+def initialize(
+    tracking_uri: str,
+    experiment_name: str,
+    *,
+    capture_content: bool = True,
+) -> bool:
     """Initialize the global MLflow SDK once.
 
     Initialization failures never affect CodeHarness execution. The caller owns
     the tracking server lifecycle.
     """
-    global _sdk
+    global _capture_content, _sdk
     with _lock:
         if _sdk is not None:
+            _capture_content = capture_content
             return True
         ensure_loopback_no_proxy()
         os.environ.setdefault("MLFLOW_DISABLE_TELEMETRY", "true")
@@ -97,6 +107,7 @@ def initialize(tracking_uri: str, experiment_name: str) -> bool:
             if callable(enable_async):
                 enable_async()
             _sdk = mlflow
+            _capture_content = capture_content
             return True
         except Exception as error:
             # Exception messages can include URLs or credentials; only log the type.
@@ -207,6 +218,54 @@ def annotate(span, **attributes: Any) -> None:
     payload = _safe_attributes(attributes)
     if payload:
         safe_call(span.set_attributes, payload)
+
+
+def _capture_value(value: Any, seen: set[int] | None = None) -> Any:
+    """Convert common Python values into JSON-compatible payloads without truncation."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    if is_dataclass(value) and not isinstance(value, type):
+        value = asdict(value)
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        return _capture_value(model_dump(), seen)
+
+    seen = seen or set()
+    identity = id(value)
+    if identity in seen:
+        return repr(value)
+    seen.add(identity)
+    try:
+        if isinstance(value, dict):
+            return {
+                str(key): _capture_value(item, seen)
+                for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [_capture_value(item, seen) for item in value]
+        return str(value)
+    finally:
+        seen.discard(identity)
+
+
+def set_span_inputs(span, inputs: Any) -> None:
+    """Persist the complete span input when content capture is enabled."""
+    if span is None or not _capture_content or inputs is None:
+        return
+    safe_call(span.set_inputs, _capture_value(inputs))
+
+
+def set_span_outputs(span, outputs: Any) -> None:
+    """Persist the complete span output when content capture is enabled."""
+    if span is None or not _capture_content or outputs is None:
+        return
+    safe_call(span.set_outputs, _capture_value(outputs))
 
 
 def mark_error(span, code: str) -> None:

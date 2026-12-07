@@ -8,14 +8,23 @@ import {
   Loader2,
   RefreshCw,
   ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { useObservabilityStatus } from '../../hooks/useApi';
+import {
+  useCleanupObservabilityTraces,
+  useObservabilityStatus,
+} from '../../hooks/useApi';
 import type { ObservabilityRange } from '../../types';
 import ObservabilityOverview from './ObservabilityOverview';
 import ObservabilityTraceDetail from './ObservabilityTraceDetail';
 import ObservabilityTraceList from './ObservabilityTraceList';
-import { RANGE_LABELS, RANGE_OPTIONS, badgeClass } from './format';
+import {
+  RANGE_LABELS,
+  RANGE_OPTIONS,
+  badgeClass,
+  formatDateTime,
+} from './format';
 
 type Tab = 'overview' | 'traces';
 
@@ -69,9 +78,15 @@ export default function ObservabilityPage({
   const [range, setRange] = useState<ObservabilityRange>('24h');
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
   const [returnTraceId, setReturnTraceId] = useState<string | null>(null);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupNotice, setCleanupNotice] = useState('');
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const cleanupButtonRef = useRef<HTMLButtonElement>(null);
+  const cleanupCancelRef = useRef<HTMLButtonElement>(null);
+  const wasCleanupOpen = useRef(false);
   const queryClient = useQueryClient();
   const statusQuery = useObservabilityStatus();
+  const cleanup = useCleanupObservabilityTraces();
   const status = statusQuery.data;
   const ready = status?.status === 'ready';
   const fetching = useIsFetching({
@@ -80,12 +95,30 @@ export default function ObservabilityPage({
 
   useEffect(() => {
     closeButtonRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape') return;
+      if (cleanupOpen) {
+        setCleanupOpen(false);
+        return;
+      }
+      onClose();
     };
     document.addEventListener('keydown', handleEscape);
     return () => document.removeEventListener('keydown', handleEscape);
-  }, [onClose]);
+  }, [cleanupOpen, onClose]);
+
+  useEffect(() => {
+    if (cleanupOpen) {
+      wasCleanupOpen.current = true;
+      cleanupCancelRef.current?.focus();
+    } else if (wasCleanupOpen.current) {
+      wasCleanupOpen.current = false;
+      cleanupButtonRef.current?.focus();
+    }
+  }, [cleanupOpen]);
 
   useEffect(() => {
     if (selectedTraceId || !returnTraceId) return;
@@ -275,15 +308,30 @@ export default function ObservabilityPage({
 
           <div className="ml-auto flex items-center gap-1.5">
             {ready && (
-              <button
-                type="button"
-                onClick={refresh}
-                aria-label="刷新监控数据"
-                className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-[#666] transition hover:bg-[#ececec] hover:text-[#171717]"
-              >
-                <RefreshCw size={14} className={fetching ? 'animate-spin' : ''} />
-                <span className="hidden sm:inline">刷新</span>
-              </button>
+              <>
+                <button
+                  ref={cleanupButtonRef}
+                  type="button"
+                  onClick={() => {
+                    cleanup.reset();
+                    setCleanupOpen(true);
+                  }}
+                  aria-label="手动清理旧执行记录"
+                  className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-[#666] transition hover:bg-[#f4ecea] hover:text-[#8a3d34]"
+                >
+                  <Trash2 size={14} />
+                  <span className="hidden md:inline">清理旧记录</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={refresh}
+                  aria-label="刷新监控数据"
+                  className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-[#666] transition hover:bg-[#ececec] hover:text-[#171717]"
+                >
+                  <RefreshCw size={14} className={fetching ? 'animate-spin' : ''} />
+                  <span className="hidden sm:inline">刷新</span>
+                </button>
+              </>
             )}
             {status?.url && (
               <a
@@ -319,12 +367,73 @@ export default function ObservabilityPage({
           {status.detail}
         </div>
       )}
+      {cleanupNotice && (
+        <div className={`border-b px-4 py-2 text-xs ${badgeClass('green')}`}>
+          {cleanupNotice}
+        </div>
+      )}
 
       <main className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1440px] px-3 py-4 sm:px-5 sm:py-5">
           {content}
         </div>
       </main>
+
+      {cleanupOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/25 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cleanup-title"
+            className="w-full max-w-md rounded-2xl border border-[#e3e3df] bg-white p-5 shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#fff0ef] text-[#9b3029]">
+                <Trash2 size={18} />
+              </span>
+              <div>
+                <h2 id="cleanup-title" className="text-sm font-semibold">清理旧执行记录</h2>
+                <p className="mt-2 text-xs leading-5 text-[#777]">
+                  将按照配置的保留期永久删除过期的 Trace 和 Span。会话、运行历史和项目文件不会删除，清理后无法恢复。
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 rounded-xl bg-[#f7f7f5] px-3 py-2.5 text-[11px] leading-5 text-[#666]">
+              保留天数由 `CODEHARNESS_OBSERVABILITY__RETENTION_DAYS` 配置；系统不会自动清理。
+            </div>
+            {cleanup.error instanceof Error && (
+              <p className="mt-3 text-xs text-[#9b3029]">{cleanup.error.message}</p>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                ref={cleanupCancelRef}
+                type="button"
+                autoFocus
+                onClick={() => setCleanupOpen(false)}
+                className="h-9 rounded-full border border-[#dededb] bg-white px-4 text-xs font-medium text-[#555] transition hover:bg-[#f4f4f2]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={cleanup.isPending}
+                onClick={() => cleanup.mutate(undefined, {
+                  onSuccess: (result) => {
+                    setCleanupOpen(false);
+                    setCleanupNotice(
+                      `已清理 ${result.deleted_count.toLocaleString('zh-CN')} 条记录；保留最近 ${result.retention_days} 天，截止 ${formatDateTime(result.cutoff_ms)}。`,
+                    );
+                  },
+                })}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#9b3029] px-4 text-xs font-medium text-white transition hover:bg-[#84271f] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {cleanup.isPending && <Loader2 size={13} className="animate-spin" />}
+                {cleanup.isPending ? '正在清理' : '确认清理'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

@@ -303,6 +303,8 @@ export interface ObservabilitySpan {
   cost: Record<string, number> | null;
   error_code: string | null;
   attributes: Record<string, string | number | boolean>;
+  inputs: unknown | null;
+  outputs: unknown | null;
 }
 
 export interface ObservabilityTraceDetail {
@@ -316,6 +318,12 @@ export interface ObservabilityTracePage {
   next_cursor: string | null;
   has_more: boolean;
   degraded: boolean;
+}
+
+export interface ObservabilityTraceCleanupResult {
+  deleted_count: number;
+  cutoff_ms: number;
+  retention_days: number;
 }
 
 export interface ObservabilityTrendPoint {

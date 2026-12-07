@@ -227,3 +227,16 @@ export function useObservabilityTrace(traceId: string | null, enabled: boolean) 
     retry: false,
   });
 }
+
+export function useCleanupObservabilityTraces() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: api.cleanupObservabilityTraces,
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        predicate: (query) =>
+          String(query.queryKey[0]).startsWith('observability'),
+      });
+    },
+  });
+}

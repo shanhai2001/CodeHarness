@@ -203,8 +203,8 @@ class ObservabilityConfig(BaseModel):
     port: int = Field(default=5000, ge=1, le=65535)
     experiment_name: str = Field(default="CodeHarness", min_length=1, max_length=200)
     capture_content: bool = Field(
-        default=False,
-        description="Reserved; content capture is intentionally unsupported",
+        default=True,
+        description="Capture complete LLM and tool inputs/outputs without redaction",
     )
     retention_days: int = Field(default=30, ge=1, le=3650)
     startup_timeout_seconds: int = Field(default=15, ge=1, le=120)
@@ -224,14 +224,6 @@ class ObservabilityConfig(BaseModel):
         if not normalized or "\n" in normalized or "\r" in normalized:
             raise ValueError("MLflow experiment name must be a single non-empty line")
         return normalized
-
-    @field_validator("capture_content")
-    @classmethod
-    def reject_content_capture(cls, value: bool) -> bool:
-        if value:
-            raise ValueError("MLflow content capture is not supported")
-        return value
-
 
 class CodeHarnessConfig(BaseSettings):
     """Main CodeHarness configuration."""

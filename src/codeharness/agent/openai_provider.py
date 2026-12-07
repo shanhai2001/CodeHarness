@@ -1,7 +1,7 @@
 """OpenAI model provider implementation."""
 import copy
 import json
-from typing import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
@@ -68,6 +68,32 @@ class OpenAIProvider:
         provider.omit_temperature = omit_temperature
         return provider
 
+    def build_request(
+        self,
+        messages: list[ModelMessage],
+        tools: list[dict] | None = None,
+        temperature: float = 0.7,
+        max_tokens: int | None = None,
+        *,
+        stream: bool = False,
+    ) -> dict:
+        """Build the exact OpenAI-compatible request body."""
+        openai_messages = [self._convert_message(msg) for msg in messages]
+        params: dict = {
+            "model": self.model,
+            "messages": openai_messages,
+            "temperature": temperature,
+        }
+        if max_tokens is not None:
+            params["max_tokens"] = max_tokens
+        self._apply_options(params)
+        if tools:
+            params["tools"] = tools
+            params["tool_choice"] = "auto"
+        if stream:
+            params["stream"] = True
+        return params
+
     async def generate(
         self,
         messages: list[ModelMessage],
@@ -76,25 +102,12 @@ class OpenAIProvider:
         max_tokens: int | None = None,
     ) -> ModelResponse:
         """Generate completion."""
-        # Convert messages to OpenAI format
-        openai_messages = [self._convert_message(msg) for msg in messages]
-
-        # Build request parameters
-        params: dict = {
-            "model": self.model,
-            "messages": openai_messages,
-            "temperature": temperature,
-        }
-
-        if max_tokens:
-            params["max_tokens"] = max_tokens
-
-        self._apply_options(params)
-
-        if tools:
-            params["tools"] = tools
-            params["tool_choice"] = "auto"
-
+        params = self.build_request(
+            messages,
+            tools,
+            temperature,
+            max_tokens,
+        )
         # Call API
         response: ChatCompletion = await self.client.chat.completions.create(**params)
 
@@ -138,26 +151,13 @@ class OpenAIProvider:
         max_tokens: int | None = None,
     ) -> AsyncIterator[str]:
         """Generate completion with streaming."""
-        # Convert messages
-        openai_messages = [self._convert_message(msg) for msg in messages]
-
-        # Build request parameters
-        params: dict = {
-            "model": self.model,
-            "messages": openai_messages,
-            "temperature": temperature,
-            "stream": True,
-        }
-
-        if max_tokens:
-            params["max_tokens"] = max_tokens
-
-        self._apply_options(params)
-
-        if tools:
-            params["tools"] = tools
-            params["tool_choice"] = "auto"
-
+        params = self.build_request(
+            messages,
+            tools,
+            temperature,
+            max_tokens,
+            stream=True,
+        )
         # Stream response
         stream = await self.client.chat.completions.create(**params)
         async for chunk in stream:
@@ -175,14 +175,13 @@ class OpenAIProvider:
 
         An interrupted stream raises; incomplete tool calls are never returned for execution.
         """
-        params = {"model": self.model, "messages": [self._convert_message(m) for m in messages],
-                  "temperature": temperature, "stream": True}
-        if max_tokens is not None:
-            params["max_tokens"] = max_tokens
-        self._apply_options(params)
-        if tools:
-            params["tools"] = tools
-            params["tool_choice"] = "auto"
+        params = self.build_request(
+            messages,
+            tools,
+            temperature,
+            max_tokens,
+            stream=True,
+        )
         stream = await self.client.chat.completions.create(**params)
         text_parts: list[str] = []
         calls: dict[int, dict] = {}

@@ -12,7 +12,13 @@ from codeharness.agent.langchain_utils import (
     langchain_to_model_message,
     model_message_to_langchain,
 )
-from codeharness.agent.model import ModelMessage, ModelProvider, ModelResponse
+from codeharness.agent.model import (
+    ModelMessage,
+    ModelProvider,
+    ModelResponse,
+    model_request_payload,
+    model_response_payload,
+)
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutor
 from codeharness.agent.tool_parser import (
@@ -24,7 +30,13 @@ from codeharness.context.manager import ContextManager
 from codeharness.context.offloading import ToolResultStore
 from codeharness.context.token_counter import BudgetPlanner, TokenCounter
 from codeharness.hooks import HookEvent, HookRegistry
-from codeharness.observability import annotate, record_llm_call, traced_span
+from codeharness.observability import (
+    annotate,
+    record_llm_call,
+    set_span_inputs,
+    set_span_outputs,
+    traced_span,
+)
 from codeharness.workspace.tools import (
     ToolCall,
     ToolDefinition,
@@ -138,6 +150,15 @@ async def model_node(
                 error_code="MODEL_FAILED",
             ) as span:
                 record_llm_call()
+                set_span_inputs(
+                    span,
+                    model_request_payload(
+                        model_provider,
+                        model_messages,
+                        openai_tools or None,
+                        stream=stream_model,
+                    ),
+                )
                 annotate(
                     span,
                     **{
@@ -153,39 +174,49 @@ async def model_node(
                 )
                 started = time.monotonic()
                 ttft_ms: float | None = None
-                if stream_model:
-                    async with aclosing(
-                        model_provider.stream_response(
+                try:
+                    if stream_model:
+                        async with aclosing(
+                            model_provider.stream_response(
+                                messages=model_messages,
+                                tools=openai_tools or None,
+                            )
+                        ) as stream:
+                            async for item in stream:
+                                if isinstance(item, str):
+                                    if ttft_ms is None:
+                                        ttft_ms = (time.monotonic() - started) * 1000
+                                    chunks_emitted = True
+                                    event_bus.publish(
+                                        Event(
+                                            type=EventType.MODEL_STREAM_CHUNK,
+                                            timestamp=datetime.utcnow(),
+                                            data={
+                                                "run_id": state["run_id"],
+                                                "text": item,
+                                            },
+                                        )
+                                    )
+                                elif isinstance(item, ModelResponse):
+                                    response = item
+                        if response is None:
+                            raise ValueError(
+                                "Model stream ended without a complete response"
+                            )
+                    else:
+                        response = await model_provider.generate(
                             messages=model_messages,
                             tools=openai_tools or None,
                         )
-                    ) as stream:
-                        async for item in stream:
-                            if isinstance(item, str):
-                                if ttft_ms is None:
-                                    ttft_ms = (time.monotonic() - started) * 1000
-                                chunks_emitted = True
-                                event_bus.publish(
-                                    Event(
-                                        type=EventType.MODEL_STREAM_CHUNK,
-                                        timestamp=datetime.utcnow(),
-                                        data={
-                                            "run_id": state["run_id"],
-                                            "text": item,
-                                        },
-                                    )
-                                )
-                            elif isinstance(item, ModelResponse):
-                                response = item
-                    if response is None:
-                        raise ValueError(
-                            "Model stream ended without a complete response"
-                        )
-                else:
-                    response = await model_provider.generate(
-                        messages=model_messages,
-                        tools=openai_tools or None,
+                except Exception as error:
+                    set_span_outputs(
+                        span,
+                        {
+                            "status": "error",
+                            "error": str(error),
+                        },
                     )
+                    raise
                 if ttft_ms is not None:
                     annotate(
                         span,
@@ -206,6 +237,7 @@ async def model_node(
                             }
                         },
                     )
+                set_span_outputs(span, model_response_payload(response))
             break
         except Exception as error:
             if (

@@ -1,7 +1,7 @@
 """Stable, frontend-facing observability data transfer objects."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -48,7 +48,7 @@ class TraceSummary(BaseModel):
 
 
 class SpanNode(BaseModel):
-    """One trace step with only whitelisted metadata."""
+    """One trace step with metadata and complete captured input/output."""
 
     span_id: str
     parent_id: str | None = None
@@ -65,6 +65,8 @@ class SpanNode(BaseModel):
     cost: dict[str, float] | None = None
     error_code: str | None = None
     attributes: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    inputs: Any | None = None
+    outputs: Any | None = None
 
 
 class TraceDetail(BaseModel):
@@ -82,6 +84,14 @@ class TracePage(BaseModel):
     next_cursor: str | None = None
     has_more: bool = False
     degraded: bool = False
+
+
+class TraceCleanupResult(BaseModel):
+    """Result of deleting traces older than the configured retention period."""
+
+    deleted_count: int
+    cutoff_ms: int
+    retention_days: int
 
 
 class TopFailingTool(BaseModel):

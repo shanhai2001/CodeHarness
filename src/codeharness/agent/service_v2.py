@@ -18,7 +18,12 @@ from codeharness.agent.langchain_utils import (
     langchain_to_model_message,
     model_message_to_langchain,
 )
-from codeharness.agent.model import ModelMessage, ModelProvider
+from codeharness.agent.model import (
+    ModelMessage,
+    ModelProvider,
+    model_request_payload,
+    model_response_payload,
+)
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutionStateUnknown, ToolExecutor
 from codeharness.context.compaction import (
@@ -47,6 +52,8 @@ from codeharness.observability import (
     annotate,
     mark_error,
     run_trace_metrics,
+    set_span_inputs,
+    set_span_outputs,
     trace_identity,
     traced_span,
     update_trace_summary,
@@ -181,6 +188,26 @@ class AgentServiceV2:
                 "LLM",
                 error_code="MODEL_FAILED",
             ) as span:
+                messages = [
+                    ModelMessage(
+                        role="system",
+                        content=(
+                            "Summarize the earlier coding conversation for future context. "
+                            "Preserve decisions, user preferences, changed files, test results, "
+                            "unresolved work, and safety constraints. Do not include secrets."
+                        ),
+                    ),
+                    ModelMessage(role="user", content=chunk),
+                ]
+                set_span_inputs(
+                    span,
+                    model_request_payload(
+                        self.model_provider,
+                        messages,
+                        None,
+                        stream=False,
+                    ),
+                )
                 annotate(
                     span,
                     **{
@@ -193,20 +220,20 @@ class AgentServiceV2:
                         "codeharness.model.operation": "summarize",
                     },
                 )
-                response = await self.model_provider.generate(
-                    [
-                        ModelMessage(
-                            role="system",
-                            content=(
-                                "Summarize the earlier coding conversation for future context. "
-                                "Preserve decisions, user preferences, changed files, test results, "
-                                "unresolved work, and safety constraints. Do not include secrets."
-                            ),
-                        ),
-                        ModelMessage(role="user", content=chunk),
-                    ],
-                    temperature=0,
-                )
+                try:
+                    response = await self.model_provider.generate(
+                        messages,
+                        temperature=0,
+                    )
+                except Exception as error:
+                    set_span_outputs(
+                        span,
+                        {
+                            "status": "error",
+                            "error": str(error),
+                        },
+                    )
+                    raise
                 if response.usage is not None:
                     annotate(
                         span,
@@ -218,6 +245,7 @@ class AgentServiceV2:
                             }
                         },
                     )
+                set_span_outputs(span, model_response_payload(response))
             if not response.content:
                 raise ValueError("Compaction summary was empty")
             summaries.append(response.content)
@@ -386,12 +414,34 @@ class AgentServiceV2:
     ) -> ExecutionResult:
         """Execute one run inside a root trace without changing business outcomes."""
         with traced_span("agent.run", "AGENT", error_code="AGENT_FAILED") as span:
+            set_span_inputs(
+                span,
+                {
+                    "workspace_id": request.workspace_id,
+                    "workspace_path": str(request.workspace_path),
+                    "session_id": request.session_id,
+                    "existing_run_id": request.existing_run_id,
+                    "user_message": request.user_message,
+                    "max_iterations": max_iterations,
+                    "load_history": load_history,
+                },
+            )
             with run_trace_metrics() as metrics:
-                result = await self._execute_impl(
-                    request,
-                    max_iterations=max_iterations,
-                    load_history=load_history,
-                )
+                try:
+                    result = await self._execute_impl(
+                        request,
+                        max_iterations=max_iterations,
+                        load_history=load_history,
+                    )
+                except Exception as error:
+                    set_span_outputs(
+                        span,
+                        {
+                            "status": "failed",
+                            "error": str(error),
+                        },
+                    )
+                    raise
                 annotate(
                     span,
                     **{
@@ -411,6 +461,17 @@ class AgentServiceV2:
                     outcome=result.status.value,
                     model=getattr(self.model_provider, "model", None),
                     error_code=error_code,
+                )
+                set_span_outputs(
+                    span,
+                    {
+                        "run_id": result.run_id,
+                        "status": result.status.value,
+                        "assistant_message": result.assistant_message,
+                        "error": result.error,
+                        "total_tokens": result.total_tokens,
+                        "question": result.question,
+                    },
                 )
                 return result
 
@@ -659,6 +720,16 @@ class AgentServiceV2:
             raise ValueError("Run is not waiting for an answer")
         session = await self.session_repo.get(run.session_id)
         with traced_span("agent.run", "AGENT", error_code="AGENT_FAILED") as span:
+            set_span_inputs(
+                span,
+                {
+                    "run_id": run_id,
+                    "session_id": run.session_id,
+                    "workspace_id": session.workspace_id if session is not None else None,
+                    "user_answer": answer,
+                    "attempt": "resume",
+                },
+            )
             with run_trace_metrics() as metrics:
                 trace_identity(
                     run_id,
@@ -674,6 +745,17 @@ class AgentServiceV2:
                     if len(interruptions) != 1:
                         raise ValueError("Waiting checkpoint is missing or ambiguous")
                     question = interruptions[0].value
+                    set_span_inputs(
+                        span,
+                        {
+                            "run_id": run_id,
+                            "session_id": run.session_id,
+                            "workspace_id": session.workspace_id if session is not None else None,
+                            "question": question,
+                            "user_answer": answer,
+                            "attempt": "resume",
+                        },
+                    )
                     answer_result = AskUserTool().execute(question, {"user_answer": answer})
                     if answer_result.status != "success":
                         raise ValueError(answer_result.error)
@@ -701,6 +783,17 @@ class AgentServiceV2:
                     outcome=result.status.value,
                     model=getattr(self.model_provider, "model", None),
                     error_code=error_code,
+                )
+                set_span_outputs(
+                    span,
+                    {
+                        "run_id": result.run_id,
+                        "status": result.status.value,
+                        "assistant_message": result.assistant_message,
+                        "error": result.error,
+                        "total_tokens": result.total_tokens,
+                        "question": result.question,
+                    },
                 )
                 return result
 
@@ -732,6 +825,16 @@ class AgentServiceV2:
             raise ValueError("Run has not been claimed for resumption")
         session = await self.session_repo.get(run.session_id)
         with traced_span("agent.run", "AGENT", error_code="AGENT_FAILED") as span:
+            set_span_inputs(
+                span,
+                {
+                    "run_id": run_id,
+                    "session_id": run.session_id,
+                    "workspace_id": session.workspace_id if session is not None else None,
+                    "user_answer": answer,
+                    "attempt": "resume",
+                },
+            )
             with run_trace_metrics() as metrics:
                 trace_identity(
                     run_id,
@@ -746,8 +849,20 @@ class AgentServiceV2:
                     interruptions = [item for task in snapshot.tasks for item in task.interrupts]
                     if len(interruptions) != 1:
                         raise ValueError("Waiting checkpoint is missing or ambiguous")
+                    question = interruptions[0].value
+                    set_span_inputs(
+                        span,
+                        {
+                            "run_id": run_id,
+                            "session_id": run.session_id,
+                            "workspace_id": session.workspace_id if session is not None else None,
+                            "question": question,
+                            "user_answer": answer,
+                            "attempt": "resume",
+                        },
+                    )
                     answer_result = AskUserTool().execute(
-                        interruptions[0].value,
+                        question,
                         {"user_answer": answer},
                     )
                     if answer_result.status != "success":
@@ -774,5 +889,16 @@ class AgentServiceV2:
                     outcome=result.status.value,
                     model=getattr(self.model_provider, "model", None),
                     error_code=error_code,
+                )
+                set_span_outputs(
+                    span,
+                    {
+                        "run_id": result.run_id,
+                        "status": result.status.value,
+                        "assistant_message": result.assistant_message,
+                        "error": result.error,
+                        "total_tokens": result.total_tokens,
+                        "question": result.question,
+                    },
                 )
                 return result

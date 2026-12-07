@@ -1,6 +1,6 @@
 # CodeHarness Agent 可观测性中文 UI 设计
 
-- 状态：已实现（保留期清理与 10k 性能基准待补）
+- 状态：已实现（10k 性能基准待补）
 - 日期：2026-12-07
 - 分支：`feat/mlflow-observability`
 - 适用范围：CodeHarness 本地 Web、Agent Runtime、MLflow Tracing 适配层
@@ -38,7 +38,7 @@
 4. 能够按时间、状态、会话、运行、工作空间和模型筛选执行记录。
 5. 能够查看一次执行中的 Span 树和耗时瀑布，并快速定位失败步骤。
 6. 监控查询失败时只影响监控页，不影响 Agent 对话和任务恢复。
-7. 继续遵守“不采集 Prompt、源码、工具参数、工具结果、异常消息和凭证”的边界。
+7. 默认在本机完整采集模型请求、模型响应、工具参数和工具结果，不脱敏、不截断。
 8. 只依赖 MLflow 公共 Python API，不直接读写它内部的 SQLite 表。
 
 ### 2.2 非目标
@@ -47,7 +47,8 @@
 - 不自研 Trace 协议、Exporter、Span 数据库或分布式链路系统。
 - 不重写 MLflow 的 SQLite schema 和迁移机制。
 - 不在首期实现模型自动评测、复杂告警、团队协作、多租户权限和公网部署。
-- 不承诺完整的 Prompt、代码、工具参数或工具结果回放。
+- 不为启用完整采集前产生的旧 Trace 回填缺失内容。
+- 不实现自动清理、多用户按角色授权的清理流程或远程共享。
 - 不把 Agent 的真实运行状态从 CodeHarness 数据库迁移到 MLflow。
 - 不用 MLflow 数据替代恢复、权限、审批或取消判定。
 
@@ -72,14 +73,15 @@ MLflow 负责“记录发生了什么”，CodeHarness 负责“用产品语言�
 | SQLite 存储、schema migration | 复用 MLflow | 不直接操作内部表 |
 | Token 用量、成本标准字段 | 复用 MLflow 字段 | 成本未知时显示“未知”，不显示为免费 |
 | Trace 查询和详情读取 | 复用 `MlflowClient` 公共接口 | 不依赖私有 HTTP 路由 |
-| Trace 删除 | 复用 `MlflowClient.delete_traces` | 自研调度与安全阈值 |
+| Trace 删除 | 复用 `MlflowClient.delete_traces` | 仅提供 UI 手动入口和二次确认 |
 | 原生 Overview/Trace Viewer | 仅保留为高级诊断 | 不作为正式产品页面 |
 | 中文业务 UI | 自研 | 概览、列表、详情、空状态和错误状态 |
 | 查询转换与稳定 DTO | 自研 | 隔离 MLflow 类型和版本变化 |
 | 会话、运行、工作空间关联 | 自研映射 | 通过低基数 Trace tags 关联 |
 | 概览统计、P50/P95、成功率 | 自研 | 基于 MLflow 查询结果计算，不直接 SQL 聚合 |
-| 保留期清理 | 自研调度 | 调用 MLflow 公共删除接口 |
-| 访问控制、脱敏和字段白名单 | 自研 | 原生日志不等于可公开数据 |
+| 保留期清理 | 自研手动触发 | 调用 MLflow 公共删除接口，不自动执行 |
+| 完整内容采集 | 自研 Span inputs/outputs 写入 | 默认开启，不脱敏、不截断，仅保存在本机 |
+| 查询元数据白名单 | 自研 | tags/attributes 仍只是低基数诊断字段，完整内容不进入 tags |
 | 监控摘要缓存 | 自研 | 降低成本并限制 SQLite 查询频率 |
 
 ### 3.3 明确不做的事
@@ -293,9 +295,11 @@ SpanNode:
   cost
   error_code
   allowed_attributes    # 仅白名单字段
+  inputs                # 完整 Span 输入，旧记录可能为空
+  outputs               # 完整 Span 输出，旧记录可能为空
 ```
 
-`request_preview`、`response_preview`、inputs、outputs、events 原文不进入 DTO。即使 MLflow 对象中存在，也在转换层丢弃。
+`inputs` 和 `outputs` 原样进入详情 DTO，由前端在 Span 展开后展示和复制。`allowed_attributes` 仍是低基数诊断字段白名单；完整内容不写入 tags，也不参与筛选。`request_preview`、`response_preview` 和 events 原文不单独映射。
 
 `display_name` 优先读取 Trace tag `mlflow.traceName`，缺失时使用根 Span 名称，再缺失时回退为“Agent 执行”。恢复执行通过 `codeharness.agent.attempt=resume` 标识，不修改原 Trace 名称。
 
@@ -315,11 +319,11 @@ GET /api/observability/traces?limit=50&cursor=...&status=...&range=...&session_i
 GET /api/observability/traces/{trace_id}
 ```
 
-可选后续：
-
 ```text
-DELETE /api/observability/traces?before=...
+POST /api/observability/cleanup
 ```
+
+`cleanup` 使用配置中的 `retention_days` 计算截止时间，调用 `MlflowClient.delete_traces()`，返回删除数量、保留天数和截止时间。系统不自动清理，也不设计按用户或角色的额外授权流程；接口继续只接受 loopback，UI 必须二次确认。
 
 #### 概览
 
@@ -371,6 +375,7 @@ DELETE /api/observability/traces?before=...
 | `outcome` | `completed`、`failed`、`cancelled` |
 | `cursor` | 不透明字符串，不暴露 MLflow 内部结构 |
 | `trace_id` | 只允许合法长度和字符集 |
+| 清理保留期 | 使用服务端配置，客户端不能传入任意截止时间 |
 | ID 筛选 | 精确匹配，最大长度不超过现有 ID 限制 |
 | `model` | 精确匹配，不拼接任意表达式 |
 
@@ -506,7 +511,7 @@ DELETE /api/observability/traces?before=...
 - 左侧树：按父子关系缩进，显示中文类型和名称。
 - 右侧瀑布：Span 相对 Trace 起点的位置和耗时条。
 - 错误 Span 使用颜色 + 图标 + 文本三重标识。
-- 点击 Span 展开受控元数据，不展示 Prompt、源码、参数和输出。
+- 点击 Span 展开受控元数据，以及完整输入和完整输出；长内容在固定高度区域内滚动和复制。
 - 时间轴保留毫秒精度，内部使用纳秒换算。
 
 首期瀑布图用 DOM/CSS 实现即可，不引入复杂可视化框架。Span 数量达到上限时提示“链路过长，仅显示前 N 个步骤”。
@@ -595,21 +600,24 @@ DELETE /api/observability/traces?before=...
 
 ## 9. 安全与隐私
 
-### 9.1 数据最小化
+### 9.1 完整本地采集
 
-继续执行现有白名单：
+用户明确选择把可观测性用于智能体深度诊断，因此默认开启完整采集：
 
-- 不采集 Prompt、模型输入原文、模型输出原文。
-- 不采集源码、文件内容、命令参数、工具参数或工具结果。
-- 不采集异常消息、堆栈、环境变量和凭证。
-- DTO 不包含 `request_preview`、`response_preview`、Span inputs/outputs。
-- 只展示业务 ID、状态、耗时、Token、成本、模型和工具名等诊断元数据。
+- 模型 Span 记录实际供应商请求体、完整响应和稳定错误码。
+- 工具 Span 记录完整参数、完整结果、调用 ID 和稳定错误码。
+- Agent 与追问恢复 Span 记录用户消息、工作空间、会话、最终回答和错误。
+- 内容不做字段脱敏、密钥掩码或长度截断；dict、list、dataclass、Pydantic、Path 和 bytes 会转换为可持久化结构。
+- 完整内容只保存在本机 MLflow SQLite，不进入低基数 tags，不发送到外部服务。
+
+这会产生敏感数据，包括可能的 Token、环境变量、源码和工具结果。当前使用场景假设单机、单用户、loopback 访问；清理不可恢复，旧记录也不会自动补全内容。
 
 ### 9.2 访问边界
 
 - `/api/observability/*` 和 `/observability/*` 只接受 loopback 客户端。
 - 服务默认只绑定 `127.0.0.1`；远程使用需要 SSH 转发或未来的鉴权代理。
 - 同端口不等于已有认证，不能因为 embedded 模式就开放公网。
+- 当前不设计额外清理权限控制；任何能访问本机服务的用户都可以触发手动清理，因此 UI 二次确认只防误操作，不提供多用户隔离。
 - API 响应加 `Cache-Control: no-store`。
 - 不向前端返回 SQLite 路径、tracking URI、内部异常栈或 MLflow 原始对象。
 
@@ -653,19 +661,17 @@ DELETE /api/observability/traces?before=...
 
 以上是验收目标，不是当前已实现指标。实现后必须用真实基准记录结果。
 
-## 11. 保留期与清理
+## 11. 保留期与手动清理
 
-配置中的 `retention_days` 当前只是字段，尚未实现清理。新方案增加独立、可审计的清理任务：
+配置中的 `retention_days` 只决定手动清理的截止时间，不启动定时任务。用户在监控页点击“清理旧记录”后：
 
-1. 启动后延迟执行一次，之后每 24 小时执行。
-2. 使用 `MlflowClient.delete_traces()`，不直接删除 SQLite 行。
-3. 只清理当前配置的 experiment。
-4. 记录删除截止时间、候选数量和实际返回数量，不记录 Trace 内容。
-5. 清理失败只记录监控状态，不影响 Agent。
-6. 单次删除设置上限，避免启动时长时间占用 SQLite。
-7. 清理前做时间阈值校验，禁止“删除全部”的意外路径。
+1. 前端展示不可恢复警告、保留天数和“系统不会自动清理”的说明。
+2. 用户再次点击“确认清理”才发送 `POST /api/observability/cleanup`。
+3. 后端使用服务端 retention 配置计算截止时间，调用 `MlflowClient.delete_traces()`，不直接删除 SQLite 行。
+4. 删除范围限定当前 experiment；返回删除数量、保留天数和截止时间。
+5. 清理失败只返回监控错误，不影响 Agent；成功后在页面顶部显示结果。
 
-保留期删除是破坏性操作。实现对用户展示明确的保留天数和最后一次清理结果；如果后续提供手动“立即清理”，需要二次确认。
+不增加自动清理、定时任务、按用户/角色授权或审批队列。后续若支持远程部署，必须在开放接口前补上认证和授权。
 
 ## 12. 分期计划与工作量
 
@@ -698,7 +704,7 @@ DELETE /api/observability/traces?before=...
 
 ### 阶段 3：清理与加固（2–3 天）
 
-- 保留期清理任务。
+- 手动清理入口和结果反馈。
 - 性能测试和查询上限。
 - 浏览器视觉验收。
 - 更新 ADR、知识文档和使用说明。
@@ -712,7 +718,7 @@ DELETE /api/observability/traces?before=...
 | 测试与验收 | 1–2 人日 |
 | 合计 | 9–15 人日 |
 
-复杂度主要不在“画页面”，而在查询契约、旧数据兼容、分页、性能和字段脱敏。复用 MLflow 可以省掉存储、协议、索引和迁移，但无法省掉产品层。
+复杂度主要不在“画页面”，而在查询契约、旧数据兼容、分页、完整内容存储和性能。复用 MLflow 可以省掉存储、协议、索引和迁移，但无法省掉产品层。
 
 ## 13. 验收标准
 
@@ -730,9 +736,10 @@ DELETE /api/observability/traces?before=...
 ### 安全
 
 - [x] API 和原生 UI 对非 loopback 请求返回 403。
-- [x] 返回值不包含 Prompt、源码、工具参数、工具结果、异常消息、凭证或 SQLite 路径。
-- [x] MLflow 对象中的 preview、inputs、outputs 不进入 DTO。
+- [x] 详情返回值包含完整 Span inputs/outputs，不脱敏、不截断，且只保存在本机 MLflow。
+- [x] 返回值不包含 SQLite 路径、tracking URI 或内部异常栈。
 - [x] filter 参数不能注入任意表达式。
+- [x] 手动清理使用服务端 retention，不在客户端传入任意截止时间，并提供二次确认。
 
 ### 可靠性
 
@@ -767,7 +774,7 @@ DELETE /api/observability/traces?before=...
 1. MVP 是否必须包含“最近失败执行”和趋势图，还是先做统计卡片。
 2. 概览默认时间范围是否使用 24 小时，30 天是否只允许按需查询。
 3. 是否需要在执行详情中显示会话标题；如需显示，是否允许只读关联 CodeHarness SQLite。
-4. 保留期清理默认 30 天是否可接受，还是首期只提供手动入口。
+4. 手动清理是否需要在后续远程部署时增加独立认证和审计。
 5. 原生 MLflow 入口是否对所有用户显示，还是放在“高级诊断”二级菜单。
 6. 是否将当前 iframe 组件彻底移除，还是保留一个受控的临时备用路径。
 
@@ -797,14 +804,16 @@ ADR-019 当前结论是“复用 MLflow 原生 UI，embedded 模式通过同源 
 
 实际验证：
 
-- 后端全量测试 `437 passed, 1 skipped`。
-- 新增查询层测试后，定向测试 `20 passed, 1 skipped`。
+- 后端全量测试 `441 passed, 1 skipped`。
+- 可观测性、查询和 Provider 定向测试 `29 passed, 1 skipped`。
 - 前端 `type-check`、`lint` 和生产构建通过。
-- Chrome 无头浏览器完成桌面、390px 窄屏、浅色/深色、概览、列表、详情、Span 展开和高级诊断入口检查。
+- 在本机 MLflow SQLite 写入唯一临时 Trace，确认模型请求中的示例 Token、完整长文本、工具参数和工具结果在详情中原样显示；验收后按 Trace ID 删除测试记录。
+- Chrome 完成执行记录、详情、Span 展开、清理弹窗、取消和 Escape 流程检查。
+- 390px 视口下执行记录、详情和清理弹窗可用，内容未横向溢出。
 - 键盘流程验证通过：Enter 打开监控与执行记录、Enter 打开详情、Enter 返回列表，焦点恢复到原执行记录行；Escape 关闭监控后焦点回到左侧监控入口。
 
 未完成：
 
-- `retention_days` 定时清理尚未实现，因此“删除边界”测试未完成。
 - 尚未用 10,000 条 Trace、单 Trace 100 Span 的基准数据记录 P95。
-- 尚未用真实模型执行生成带新摘要 tags 的 Trace；摘要 tags 的写入路径已由单元逻辑和现有埋点保护，但真实端到端结果仍待补充。
+- 未在 UI 中实际执行删除，以避免清理用户现有记录；删除参数与结果由单元测试覆盖。
+- 完整采集后的磁盘增长、备份和敏感数据保护策略仍待后续评估。

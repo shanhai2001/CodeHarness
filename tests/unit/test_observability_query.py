@@ -9,7 +9,11 @@ from fastapi.testclient import TestClient
 
 from codeharness.api import observability as observability_api
 from codeharness.infrastructure.config import ObservabilityConfig
-from codeharness.observability.dto import OverviewSummary, TracePage
+from codeharness.observability.dto import (
+    OverviewSummary,
+    TraceCleanupResult,
+    TracePage,
+)
 from codeharness.observability.query_service import (
     ObservabilityQueryService,
     TraceNotFound,
@@ -60,6 +64,8 @@ def _span(
     end_ns: int,
     status: str = "OK",
     attributes: dict | None = None,
+    inputs: object = None,
+    outputs: object = None,
 ):
     return SimpleNamespace(
         span_id=span_id,
@@ -70,6 +76,8 @@ def _span(
         start_time_ns=start_ns,
         end_time_ns=end_ns,
         attributes=attributes or {},
+        inputs=inputs,
+        outputs=outputs,
     )
 
 
@@ -95,6 +103,11 @@ class _FakeClient:
             error.status_code = 404  # type: ignore[attr-defined]
             raise error
         return self.traces[trace_id]
+
+    def delete_traces(self, **kwargs):
+        self.delete_calls = getattr(self, "delete_calls", [])
+        self.delete_calls.append(kwargs)
+        return 7
 
 
 def test_list_traces_maps_summary_cursor_and_filters():
@@ -239,7 +252,7 @@ def test_summary_keeps_missing_token_usage_unknown():
     assert summary.total_tokens is None
 
 
-def test_trace_detail_builds_tree_and_drops_sensitive_attributes():
+def test_trace_detail_builds_tree_and_returns_complete_content():
     start = 1_700_000_000_000_000_000
     root = _span(
         "span-root",
@@ -277,6 +290,14 @@ def test_trace_detail_builds_tree_and_drops_sensitive_attributes():
                 "total_cost": 0.03,
             },
         },
+        inputs={
+            "tool": "run_shell",
+            "arguments": {"command": "cat .env"},
+        },
+        outputs={
+            "status": "error",
+            "error": "permission denied",
+        },
     )
     trace = _trace("tr-detail", spans=[child, root])
     client = _FakeClient(traces=[trace])
@@ -302,6 +323,38 @@ def test_trace_detail_builds_tree_and_drops_sensitive_attributes():
     }
     assert "codeharness.raw_prompt" not in detail.spans[1].attributes
     assert detail.spans[1].attributes["codeharness.tool.output_bytes"] == 42
+    assert detail.spans[1].inputs == {
+        "tool": "run_shell",
+        "arguments": {"command": "cat .env"},
+    }
+    assert detail.spans[1].outputs == {
+        "status": "error",
+        "error": "permission denied",
+    }
+
+
+def test_cleanup_deletes_traces_before_retention_cutoff():
+    client = _FakeClient()
+    service = ObservabilityQueryService(
+        "sqlite:///test.db",
+        "CodeHarness",
+        client_factory=lambda: client,
+        now_ms=lambda: 1_700_000_000_000,
+    )
+
+    result = service.cleanup_traces(30)
+
+    assert result == TraceCleanupResult(
+        deleted_count=7,
+        cutoff_ms=1_700_000_000_000 - 30 * 24 * 60 * 60 * 1000,
+        retention_days=30,
+    )
+    assert client.delete_calls == [
+        {
+            "experiment_id": "1",
+            "max_timestamp_millis": result.cutoff_ms,
+        }
+    ]
 
 
 def test_missing_trace_and_invalid_filters_are_distinct():
@@ -328,6 +381,11 @@ def test_observability_api_is_loopback_only(monkeypatch):
         ),
         list_traces=lambda **_kwargs: TracePage(items=[]),
         get_trace=lambda trace_id: (_ for _ in ()).throw(TraceNotFound(trace_id)),
+        cleanup_traces=lambda retention_days: TraceCleanupResult(
+            deleted_count=0,
+            cutoff_ms=1,
+            retention_days=retention_days,
+        ),
     )
     monkeypatch.setattr(
         observability_api,
@@ -352,6 +410,7 @@ def test_observability_api_is_loopback_only(monkeypatch):
     assert response.headers["cache-control"] == "no-store"
     assert local.get("/api/observability/traces").status_code == 200
     assert local.get("/api/observability/traces/tr-missing").status_code == 404
+    assert local.post("/api/observability/cleanup").status_code == 200
 
     remote = TestClient(
         app,

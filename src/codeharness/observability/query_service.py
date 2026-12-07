@@ -17,6 +17,7 @@ from codeharness.observability.dto import (
     TokenUsage,
     TopFailingTool,
     TraceAttempt,
+    TraceCleanupResult,
     TraceDetail,
     TraceOutcome,
     TracePage,
@@ -750,6 +751,8 @@ class ObservabilityQueryService:
                         else None
                     ),
                     attributes=_safe_attributes(attributes),
+                    inputs=getattr(span, "inputs", None),
+                    outputs=getattr(span, "outputs", None),
                 )
             )
             for child in children.get(span_id, []):
@@ -758,3 +761,29 @@ class ObservabilityQueryService:
         for root in roots:
             visit(root, 0)
         return result, truncated
+
+    def cleanup_traces(self, retention_days: int) -> TraceCleanupResult:
+        """Delete traces older than the configured retention window."""
+        if retention_days < 1 or retention_days > 3650:
+            raise ValueError("保留天数必须在 1 到 3650 之间")
+        cutoff_ms = self._now_ms() - retention_days * 24 * 60 * 60 * 1000
+        experiment_id = self._get_experiment_id()
+        if experiment_id is None:
+            return TraceCleanupResult(
+                deleted_count=0,
+                cutoff_ms=cutoff_ms,
+                retention_days=retention_days,
+            )
+        try:
+            deleted_count = self._client().delete_traces(
+                experiment_id=experiment_id,
+                max_timestamp_millis=cutoff_ms,
+            )
+        except Exception as error:
+            raise ObservabilityQueryError("无法清理执行记录") from error
+        self.clear_cache()
+        return TraceCleanupResult(
+            deleted_count=int(deleted_count or 0),
+            cutoff_ms=cutoff_ms,
+            retention_days=retention_days,
+        )
