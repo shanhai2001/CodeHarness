@@ -104,7 +104,7 @@ class ProcessStepResponse(BaseModel):
     kind: Literal["model", "tool"]
     content: str | None = None
     tool: str | None = None
-    status: Literal["running", "completed", "failed"]
+    status: Literal["running", "completed", "failed", "cancelled"]
 
 
 class MessageResponse(BaseModel):
@@ -113,6 +113,7 @@ class MessageResponse(BaseModel):
     content: str
     timestamp: datetime
     process_steps: list[ProcessStepResponse] = Field(default_factory=list)
+    cancelled: bool = False
 
 
 class ServiceConfig(BaseModel):
@@ -463,17 +464,21 @@ async def list_session_messages(workspace_id: str, session_id: str):
         for run in reversed(runs):
             if run.user_message:
                 messages.append(MessageResponse(id=f"{run.id}-user", role="user", content=run.user_message, timestamp=run.created_at))
-            if run.result:
+            cancelled = run.status == RunStatus.CANCELLED
+            process_steps = build_process_steps(
+                events.get(run.id, []),
+                run.result,
+                cancelled=cancelled,
+            )
+            if run.result or (cancelled and process_steps):
                 messages.append(
                     MessageResponse(
                         id=f"{run.id}-assistant",
                         role="assistant",
-                        content=run.result,
+                        content=run.result or "",
                         timestamp=run.updated_at,
-                        process_steps=build_process_steps(
-                            events.get(run.id, []),
-                            run.result,
-                        ),
+                        process_steps=process_steps,
+                        cancelled=cancelled,
                     )
                 )
         return messages

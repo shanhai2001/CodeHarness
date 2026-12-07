@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, text, update
 
 from codeharness.agent.events import EventBus, EventType
+from codeharness.agent.process import build_partial_answer
 from codeharness.agent.provider_service import (
     ProviderConnectionError,
     ProviderDiscoveryService,
@@ -726,9 +727,18 @@ def make_agent_router(
                 tasks.pop(run_id, None)
         try:
             async with db.get_session() as session:
+                events = await AgentRunRepository(session).events_after(run_id, 0)
+                values = {
+                    "status": "CANCELLED",
+                    "error": "Cancelled by user",
+                    "updated_at": datetime.utcnow(),
+                }
+                partial_answer = build_partial_answer(events)
+                if partial_answer:
+                    values["result"] = partial_answer
                 changed = await session.execute(update(RunTable).where(RunTable.id == run_id,
                     RunTable.status.in_(["CREATED", "RUNNING", "WAITING_USER"]))
-                    .values(status="CANCELLED", error="Cancelled by user", updated_at=datetime.utcnow()))
+                    .values(**values))
                 await session.commit()
         finally:
             if lock_fd is not None:

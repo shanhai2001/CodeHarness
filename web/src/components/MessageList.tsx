@@ -249,9 +249,14 @@ export default function MessageList({ messages }: MessageListProps) {
                     streaming={message.streaming}
                   />
                 )}
-                {message.role === 'assistant' && message.process_steps && message.process_steps.length > 0 && message.content && (
-                  <div className="mb-2 mt-5 text-xs font-medium tracking-wide text-[#8f8f8f]">
-                    回答
+                {message.role === 'assistant' && ((message.process_steps && message.process_steps.length > 0) || message.cancelled) && message.content && (
+                  <div className="mb-2 mt-5 flex items-center gap-2 text-xs font-medium tracking-wide text-[#8f8f8f]">
+                    <span>回答</span>
+                    {message.cancelled && (
+                      <span className="rounded-full bg-[#f1f1f1] px-2 py-0.5 text-[11px] tracking-normal text-[#666]">
+                        已取消
+                      </span>
+                    )}
                   </div>
                 )}
                 {message.content && (
@@ -264,6 +269,9 @@ export default function MessageList({ messages }: MessageListProps) {
                 )}
                 {message.streaming && message.process_steps && message.process_steps.length > 0 && !message.content && (
                   <div className="mt-5 text-sm text-[#8f8f8f]">正在继续处理…</div>
+                )}
+                {message.cancelled && !message.content && (
+                  <div className="mt-2 text-xs font-medium text-[#8f8f8f]">已取消</div>
                 )}
               </>
             )}

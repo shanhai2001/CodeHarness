@@ -16,6 +16,7 @@ interface ProcessPanelProps {
 
 function statusLabel(step: ProcessStep) {
   if (step.status === 'running') return '运行中';
+  if (step.status === 'cancelled') return '已取消';
   if (step.status === 'failed') return '失败';
   return '完成';
 }
@@ -23,6 +24,9 @@ function statusLabel(step: ProcessStep) {
 function StatusIcon({ step }: { step: ProcessStep }) {
   if (step.status === 'running') {
     return <Loader2 size={13} className="animate-spin text-[#8f8f8f]" aria-hidden="true" />;
+  }
+  if (step.status === 'cancelled') {
+    return <X size={13} className="text-[#8f8f8f]" aria-hidden="true" />;
   }
   if (step.status === 'failed') {
     return <X size={13} className="text-red-700" aria-hidden="true" />;

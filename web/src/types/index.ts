@@ -23,6 +23,7 @@ export interface Message {
   tool_results?: ToolResult[];
   process_steps?: ProcessStep[];
   streaming?: boolean;
+  cancelled?: boolean;
 }
 
 export interface ProcessStep {
@@ -30,7 +31,7 @@ export interface ProcessStep {
   kind: 'model' | 'tool';
   content: string | null;
   tool: string | null;
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
 }
 
 export interface ToolCall {

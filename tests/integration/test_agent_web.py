@@ -364,10 +364,31 @@ async def test_cancel_stops_in_flight_generation(tmp_path):
                 assert response.status_code == 200
                 await asyncio.wait_for(provider.started.wait(), 2)
                 base = f"/api/workspaces/-/agent-runs/{run_id}"
+                for _ in range(200):
+                    async with db.get_session() as session:
+                        events = await AgentRunRepository(session).events_after(run_id, 0)
+                    if any(
+                        event["type"] == "model.stream.chunk"
+                        and event["data"].get("text") == "部分回复"
+                        for event in events
+                    ):
+                        break
+                    await asyncio.sleep(.01)
                 assert (await client.post(base + "/cancel")).status_code == 200
-                assert (await client.get(base)).json()["status"] == "CANCELLED"
+                state = (await client.get(base)).json()
+                assert state["status"] == "CANCELLED"
                 await asyncio.sleep(.05)
                 assert (await client.get(base)).json()["status"] == "CANCELLED"
+                messages = (
+                    await client.get(
+                        f"/api/workspaces/-/sessions/{state['session_id']}/messages"
+                    )
+                ).json()
+                assistant = next(
+                    item for item in messages if item["role"] == "assistant"
+                )
+                assert assistant["content"] == "部分回复"
+                assert assistant["cancelled"] is True
     finally:
         await db.close()
 

@@ -1,5 +1,5 @@
 """Tests for FastAPI server."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -281,6 +281,98 @@ async def test_session_messages_from_database(tmp_path):
                 "content": None,
                 "tool": "read_file",
                 "status": "completed",
+            },
+        ]
+    finally:
+        await database.close()
+
+
+@pytest.mark.asyncio
+async def test_session_messages_preserve_cancelled_output_and_process(tmp_path):
+    database = Database(tmp_path / "cancelled-history.db")
+    await database.initialize()
+    now = datetime(2024, 1, 1)
+    try:
+        async with database.get_session() as db_session:
+            await WorkspaceRepository(db_session).create(Workspace(
+                id="workspace", name="Test", root_path="/tmp", permission_mode=PermissionMode.READ_ONLY, created_at=now,
+            ))
+            await SessionRepository(db_session).create(Session(
+                id="session", workspace_id="workspace", agent_id="agent", thread_id="thread",
+                title="Conversation", created_at=now, updated_at=now,
+            ))
+            await RunRepository(db_session).create(Run(
+                id="partial", session_id="session", status=RunStatus.CANCELLED,
+                user_message="Question", result="Partial answer", error="Cancelled by user",
+                usage_total_tokens=None, created_at=now, updated_at=now,
+            ))
+            await RunRepository(db_session).create(Run(
+                id="process-only", session_id="session", status=RunStatus.CANCELLED,
+                user_message="Second question", result=None, error="Cancelled by user",
+                usage_total_tokens=None, created_at=now + timedelta(seconds=1),
+                updated_at=now + timedelta(seconds=1),
+            ))
+            await db_session.commit()
+            await AgentRunRepository(db_session).append_events(
+                "partial",
+                [
+                    ("model.started", {}),
+                    ("model.stream.chunk", {"text": "Inspect the file."}),
+                    ("model.completed", {"tool_calls": 1}),
+                    ("tool.started", {"tool": "read_file"}),
+                    ("tool.completed", {"tool": "read_file"}),
+                    ("model.started", {}),
+                    ("model.stream.chunk", {"text": "Partial answer"}),
+                ],
+            )
+            await AgentRunRepository(db_session).append_events(
+                "process-only",
+                [
+                    ("model.started", {}),
+                    ("model.stream.chunk", {"text": "Checking files."}),
+                    ("model.completed", {"tool_calls": 1}),
+                    ("tool.started", {"tool": "list_files"}),
+                ],
+            )
+
+        with patch("codeharness.api.server.database", database):
+            messages = await list_session_messages("workspace", "session")
+
+        assistants = [message for message in messages if message.role == "assistant"]
+        assert [(message.content, message.cancelled) for message in assistants] == [
+            ("Partial answer", True),
+            ("", True),
+        ]
+        assert [step.model_dump() for step in assistants[0].process_steps] == [
+            {
+                "id": "model-2",
+                "kind": "model",
+                "content": "Inspect the file.",
+                "tool": None,
+                "status": "completed",
+            },
+            {
+                "id": "tool-4",
+                "kind": "tool",
+                "content": None,
+                "tool": "read_file",
+                "status": "completed",
+            },
+        ]
+        assert [step.model_dump() for step in assistants[1].process_steps] == [
+            {
+                "id": "model-2",
+                "kind": "model",
+                "content": "Checking files.",
+                "tool": None,
+                "status": "completed",
+            },
+            {
+                "id": "tool-4",
+                "kind": "tool",
+                "content": None,
+                "tool": "list_files",
+                "status": "cancelled",
             },
         ]
     finally:

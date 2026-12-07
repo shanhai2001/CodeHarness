@@ -1,4 +1,4 @@
-from codeharness.agent.process import build_process_steps
+from codeharness.agent.process import build_partial_answer, build_process_steps
 
 
 def test_process_steps_separate_intermediate_notes_and_tools_from_final_answer():
@@ -86,4 +86,35 @@ def test_process_steps_merge_replayed_tool_start_before_completion():
 
     assert [(step["tool"], step["status"]) for step in steps] == [
         ("ask_user", "completed")
+    ]
+
+
+def test_partial_answer_keeps_only_the_interrupted_model_round():
+    events = [
+        {"sequence": 1, "type": "model.started", "data": {}},
+        {"sequence": 2, "type": "model.stream.chunk", "data": {"text": "Inspect first."}},
+        {"sequence": 3, "type": "model.completed", "data": {"tool_calls": 1}},
+        {"sequence": 4, "type": "tool.started", "data": {"tool": "read_file"}},
+        {"sequence": 5, "type": "tool.completed", "data": {"tool": "read_file"}},
+        {"sequence": 6, "type": "model.started", "data": {}},
+        {"sequence": 7, "type": "model.stream.chunk", "data": {"text": "Partial "}},
+        {"sequence": 8, "type": "model.stream.chunk", "data": {"text": "answer"}},
+    ]
+
+    assert build_partial_answer(events) == "Partial answer"
+
+
+def test_cancelled_process_keeps_running_tool_as_cancelled():
+    events = [
+        {"sequence": 1, "type": "model.started", "data": {}},
+        {"sequence": 2, "type": "model.stream.chunk", "data": {"text": "Checking files."}},
+        {"sequence": 3, "type": "model.completed", "data": {"tool_calls": 1}},
+        {"sequence": 4, "type": "tool.started", "data": {"tool": "list_files"}},
+    ]
+
+    steps = build_process_steps(events, "", cancelled=True)
+
+    assert [(step["kind"], step["tool"], step["status"]) for step in steps] == [
+        ("model", None, "completed"),
+        ("tool", "list_files", "cancelled"),
     ]
