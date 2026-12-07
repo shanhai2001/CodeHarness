@@ -1,5 +1,12 @@
 # CodeHarness 开发进度
 
+## 仓库清理与 MLflow 文档归档（2026-12-07）
+- 工作包：整理当前未提交文件，忽略本地 MLflow 运行数据，修正接入设计稿的路径和状态说明。
+- 已完成：`.gitignore` 新增 `mlruns/`；`docs/v3/mlflow_integration.md` 标注为接入前设计稿，并指向当前实现文档 `docs/v3/observability_ui_design.md`；未将 Trace 运行产物纳入 Git。
+- 验证：`git check-ignore -v mlruns` 命中忽略规则；`git diff --check` 对已跟踪改动通过。
+- 未处理：`src/codeharness/skills/__init__.py` 和 `tests/unit/test_config.py` 仍为工作区改动，待关联测试通过后单独提交。
+- 提交范围：本次仅提交 `.gitignore`、MLflow 文档和本进度记录；不推送远端。
+
 ## 取消生成时保留部分输出（2026-12-07）
 - 工作包：修复生成过程中点击“停止生成”后，已经流式显示的回答和过程记录全部消失的问题。
 - 根因：取消接口只把运行状态改为 `CANCELLED`，没有保存已输出的文本；历史消息接口只为 `result` 非空的运行生成 assistant 消息。前端随后清空实时流并重新加载历史，因此已显示内容被丢弃。

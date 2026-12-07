@@ -56,3 +56,6 @@ dmypy.json
 
 # CodeHarness data
 .codeharness/
+
+# MLflow local tracking data
+mlruns/
