@@ -22,8 +22,11 @@ def test_model_choices_reject_duplicate_ids_and_efforts():
         ModelChoice(id="example", reasoning_efforts=["low", "low"])
 
 
-def test_model_config_defaults():
+def test_model_config_defaults(monkeypatch):
     """Test ModelConfig default values."""
+    for name in ("bailian_api_key", "bailian_api_url", "bailian_model"):
+        monkeypatch.delenv(name, raising=False)
+
     config = ModelConfig()
     assert config.provider == "openai"
     assert config.base_url == "https://api.openai.com/v1"
