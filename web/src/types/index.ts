@@ -22,6 +22,7 @@ export interface Message {
   tool_calls?: ToolCall[];
   tool_results?: ToolResult[];
   process_steps?: ProcessStep[];
+  plan?: PlanSnapshot | null;
   streaming?: boolean;
   cancelled?: boolean;
 }
@@ -32,6 +33,43 @@ export interface ProcessStep {
   content: string | null;
   tool: string | null;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
+}
+
+export type PlanTaskStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface PlanTaskView {
+  id: string;
+  description: string;
+  status: PlanTaskStatus;
+  depends_on: string[];
+  derived_status: PlanTaskStatus | 'ready' | 'waiting' | 'blocked';
+  waiting_on: string[];
+  blocked_by: string[];
+}
+
+export interface PlanProgress {
+  completed: number;
+  total: number;
+  failed: number;
+  cancelled: number;
+}
+
+export interface PlanSnapshot {
+  run_id: string;
+  revision: number;
+  tasks: PlanTaskView[];
+  ready_tasks: string[];
+  waiting_tasks: string[];
+  blocked_tasks: string[];
+  progress: PlanProgress;
+  explanation?: string | null;
+  retired_task_ids: string[];
+  updated_at?: string | null;
 }
 
 export interface ToolCall {
@@ -91,6 +129,7 @@ export interface AgentRun {
   model_config_id: string | null;
   reasoning_effort: ReasoningEffort | null;
   execution_state: 'known' | 'unknown';
+  plan?: PlanSnapshot | null;
 }
 
 export interface ProviderPreset {

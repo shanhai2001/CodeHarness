@@ -5,6 +5,7 @@ import { Check, Copy, Volume2, Square, Share, MoreHorizontal } from 'lucide-reac
 import { isValidElement, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import ProcessPanel from './ProcessPanel';
+import PlanPanel from './PlanPanel';
 
 interface MessageListProps {
   messages: Message[];
@@ -243,6 +244,9 @@ export default function MessageList({ messages }: MessageListProps) {
               <div className="text-[15px] whitespace-pre-wrap break-words">{message.content}</div>
             ) : (
               <>
+                {message.role === 'assistant' && message.plan && (
+                  <PlanPanel plan={message.plan} live={message.streaming} />
+                )}
                 {message.role === 'assistant' && message.process_steps && message.process_steps.length > 0 && (
                   <ProcessPanel
                     steps={message.process_steps}

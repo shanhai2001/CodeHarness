@@ -15,6 +15,7 @@ from codeharness.context.manager import ContextManager
 from codeharness.context.offloading import ToolResultStore
 from codeharness.hooks import HookRegistry
 from codeharness.infrastructure.models import PermissionMode
+from codeharness.planner.manager import PlanManager
 from codeharness.skills.service import SkillService
 from codeharness.workspace.tools import ToolRegistry
 
@@ -37,6 +38,7 @@ class AgentGraphBuilder:
         approval_handler: Callable[[dict, dict], Awaitable[object]] | None = None,
         workspace_path: Path | None = None,
         subagent_manager: Any | None = None,
+        planner_manager: PlanManager | None = None,
     ) -> None:
         """
         Initialize graph builder.
@@ -60,6 +62,7 @@ class AgentGraphBuilder:
         self.approval_handler = approval_handler
         self.workspace_path = workspace_path
         self.subagent_manager = subagent_manager
+        self.planner_manager = planner_manager
 
     def build(self, checkpoint_path: str | None = None, checkpointer=None):
         """
@@ -85,6 +88,7 @@ class AgentGraphBuilder:
             hook_registry=self.hook_registry,
             context_manager=self.context_manager,
             skill_service=self.skill_service,
+            planner_manager=self.planner_manager,
             permission_mode=getattr(
                 self.tool_executor,
                 "permission_mode",

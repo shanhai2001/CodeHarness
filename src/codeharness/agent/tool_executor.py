@@ -117,6 +117,7 @@ class ToolExecutor:
             "spawn_agent",
             "wait_agent",
             "cancel_agent",
+            "update_plan",
         }:
             return AuthzDecision(action="allow", reason="")
         if tool_call.name in {"write_file", "edit_file"}:

@@ -92,6 +92,23 @@ def _render_events(runtime) -> None:
             console.print(
                 f"[yellow]Subagent approval:[/yellow] {event.data.get('agent_id', '')}"
             )
+        elif event.type == EventType.PLAN_UPDATED:
+            plan = event.data.get("plan") or {}
+            tasks = plan.get("tasks") or []
+            progress = plan.get("progress") or {}
+            console.print(
+                f"[cyan]Plan:[/cyan] revision {plan.get('revision')} · "
+                f"{progress.get('completed', 0)}/{progress.get('total', len(tasks))} completed"
+            )
+            for task in tasks:
+                console.print(
+                    f"  {task.get('id')} [{task.get('derived_status')}] "
+                    f"{task.get('description')}"
+                )
+            if plan.get("ready_tasks"):
+                console.print(
+                    "  [green]ready:[/green] " + ", ".join(plan["ready_tasks"])
+                )
 
     for event_type in EventType:
         runtime.event_bus.subscribe(event_type, render)

@@ -67,6 +67,10 @@ from codeharness.infrastructure.tables import (
     ToolExecutionTable,
 )
 from codeharness.mcp import McpRuntimeRegistry
+from codeharness.planner.manager import (
+    DatabasePlanStore,
+    PlanManager,
+)
 from codeharness.skills.service import SkillError, SkillManager
 from codeharness.workspace.builtin_tools import AskUserTool, create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
@@ -334,6 +338,9 @@ def make_agent_router(
             durable_tool_execution_repo=DurableToolExecutionRepository(db),
             permission_mode=mode,
         )
+        planner_manager = None
+        if CodeHarnessConfig().planner.enabled:
+            planner_manager = PlanManager(DatabasePlanStore(db), event_bus=bus)
         return AgentServiceV2(
             provider,
             registry,
@@ -352,6 +359,7 @@ def make_agent_router(
             mcp_manager=mcp_manager,
             mcp_manager_owned=False,
             subagent_manager=subagent_manager,
+            planner_manager=planner_manager,
         )
 
     async def work(db: Database, provider, run_id: str, workspace_id: str | None, answer=None):
@@ -374,6 +382,7 @@ def make_agent_router(
             EventType.TOOL_STARTED,
             EventType.TOOL_COMPLETED,
             EventType.TOOL_FAILED,
+            EventType.PLAN_UPDATED,
             *subagent_event_types,
         ):
             def capture(event, kind=kind):
@@ -406,6 +415,13 @@ def make_agent_router(
                     data = {**subagent_fields, "text": event.data.get("text", "")}
                 elif kind == EventType.MODEL_COMPLETED:
                     data = {**subagent_fields, "tool_calls": event.data.get("tool_calls", 0)}
+                elif kind == EventType.PLAN_UPDATED:
+                    data = {
+                        "run_id": event.data.get("run_id"),
+                        "revision": event.data.get("revision"),
+                        "explanation": event.data.get("explanation"),
+                        "plan": event.data.get("plan"),
+                    }
                 elif kind in (EventType.TOOL_STARTED, EventType.TOOL_COMPLETED, EventType.TOOL_FAILED):
                     data = {**subagent_fields, "tool": event.data.get("tool", "")}
                 else:
@@ -745,11 +761,13 @@ def make_agent_router(
             async with db.get_session() as session:
                 service = await service_for(db, provider, session, workspace_id, mode, EventBus())
                 question = await service.pending_question(run_id)
+        plan = await PlanManager(DatabasePlanStore(db)).get(run_id)
         return {"run_id": run.id, "session_id": run.session_id, "workspace_id": workspace_id,
                 "status": run.status.value, "user_message": run.user_message, "assistant_message": run.result,
                 "error": run.error, "created_at": run.created_at.isoformat(), "question": question,
                 "permission_mode": mode.value, "model_id": selected_model,
                 "model_config_id": provider_config_id, "reasoning_effort": reasoning_effort,
+                "plan": plan.model_dump(mode="json") if plan is not None else None,
                 "parent_run_id": run.parent_run_id, "agent_type": run.agent_type,
                 "isolation": run.isolation, "worktree_path": run.worktree_path,
                 "worktree_branch": run.worktree_branch,
@@ -758,6 +776,14 @@ def make_agent_router(
                 "worktree_cleaned": run.worktree_cleaned,
                 "worktree_warnings": run.worktree_warnings,
                 "execution_state": "unknown" if run.status in (RunStatus.CREATED, RunStatus.RUNNING) and run_id not in tasks else "known"}
+
+    @router.get("/api/workspaces/{workspace_id}/agent-runs/{run_id}/plan")
+    async def plan_snapshot(workspace_id: str, run_id: str):
+        db = require_database()
+        workspace_id = None if workspace_id == "-" else workspace_id
+        await owned_run(db, workspace_id, run_id)
+        plan = await PlanManager(DatabasePlanStore(db)).get(run_id)
+        return plan.model_dump(mode="json") if plan is not None else None
 
     @router.get("/api/workspaces/{workspace_id}/sessions/{session_id}/active-agent-run")
     async def active_run(workspace_id: str, session_id: str, include_latest: bool = False):

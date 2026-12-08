@@ -1,5 +1,18 @@
 # CodeHarness 开发进度
 
+## Planner DAG 任务规划（2026-12-08）
+- 工作包：按 `docs/v3/planner_design.md` 完成 P0：数据模型、DAG 校验、派生状态、`update_plan`、持久化、上下文恢复、事件、Web/CLI 任务列表。
+- 已完成：新增 `src/codeharness/planner/`，使用 Pydantic 表示任务快照，使用标准库 `graphlib` 做拓扑排序与环检测；拒绝重复 ID、未知/自/重复依赖、非法状态、未完成依赖的进行中/已完成任务、直接删除非 pending 任务、复用已删除 ID、修改执行中任务依赖。
+- 已完成：持久化采用独立 `run_plans` 表，每个 run 只保存最新快照和递增 revision；保存用 SQLite `BEGIN IMMEDIATE` 与 revision 比较，失败不覆盖旧计划。同 run 的更新在 `PlanManager` 内串行。
+- 已完成：`update_plan` 仅在 `planner.enabled` 时注册，默认开启；模型上下文每次只注入最新计划与规划规则，按 synthetic message 名称刷新，避免历史累积。恢复或压缩后从运行状态重新读取计划。
+- 已完成：新增 `plan.updated` 事件，载荷包含 run、revision、完整派生计划和统计；Web SSE 按 revision 取最新，Run 状态接口和历史消息返回最新计划快照；CLI 输出计划摘要和任务状态。
+- 已完成：Web 新增任务计划面板，展示完成进度、任务状态、依赖、等待项、阻塞原因和可执行任务；历史会话刷新后仍显示计划。
+- 验证：新增 Planner 图、管理器、Runtime、API、Web 端到端测试 `31 passed`；Web 端到端实际走完 `update_plan` 两次调用并验证状态、历史、`plan.updated` 事件和计划接口。
+- 验证：全量后端 `564 collected, 557 passed, 2 skipped, 5 failed`。失败为既有环境问题：受限沙箱的 `chmod`/`ps` 权限、`.env` 开启嵌入式可观测性、以及 `tiktoken` 对 32,000 字符输入的既有估算差异；本次 Planner 测试全部通过。
+- 验证：前端 `type-check`、`lint`、生产构建通过。
+- 未验证：没有使用真实供应商模型在浏览器中人工观察任务面板；P1 的 DAG 图形化、Plan Mode、子 Agent `task_id` 绑定和自动调度未实现，P0 不依赖这些能力。
+- 下一步：等待用户验收；提交、合并和推送需用户明确授权。
+
 ## 子 Agent 调度、Worktree 与产品接入（2026-12-08）
 - 工作包：按 `docs/v3/subagent_design_v2.md` 完成阶段一至阶段三：Run 级核心闭环、Git Worktree 隔离、Web/CLI 接入与验收。
 - 已完成：`SubagentManager` 按父 Run 隔离，默认并发 4、总数 8、执行时限 300 秒；支持异步 `spawn`、不取消底层任务的 `wait` 超时、等待实际停止的 `cancel`、审批中断桥接和父 Run 关闭时回收全部子任务。CLI 每次新建主 Run 会重置调度作用域，创建计数不会跨对话累计；即使子 Runtime 吞掉取消，超时也会通过 `Timeout.expired()` 正确记为失败。

@@ -1,5 +1,6 @@
 """Agent web runs: persisted questions, stream replay and backend permissions."""
 import asyncio
+import json
 import sys
 import uuid
 from datetime import datetime
@@ -19,14 +20,17 @@ from codeharness.infrastructure.models import (
     RunStatus,
     Session,
 )
-from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
-from codeharness.infrastructure.repositories.durable_tool_execution import DurableToolExecutionRepository
 from codeharness.infrastructure.repositories import (
     ModelConfigurationRepository,
     ProviderRepository,
     RunRepository,
     SessionRepository,
 )
+from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
+from codeharness.infrastructure.repositories.durable_tool_execution import (
+    DurableToolExecutionRepository,
+)
+from codeharness.infrastructure.tables import EventTable
 
 
 async def configure_models(
@@ -163,6 +167,70 @@ class SyncProvider:
             usage=None,
             finish_reason="stop",
         )
+
+
+class PlanThenFinish:
+    model = "model-a"
+
+    def __init__(self):
+        self.calls = 0
+
+    def with_options(self, model, effort, omit_temperature=False):
+        return self
+
+    def _plan_call(self, call_id, tasks, explanation):
+        return ModelResponse(
+            content=None,
+            tool_calls=[
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": "update_plan",
+                        "arguments": json.dumps(
+                            {"plan": tasks, "explanation": explanation},
+                            ensure_ascii=False,
+                        ),
+                    },
+                }
+            ],
+            usage=None,
+            finish_reason="tool_calls",
+        )
+
+    async def stream_response(self, messages, tools=None, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            yield self._plan_call(
+                "plan-1",
+                [
+                    {"id": "T1", "description": "分析", "status": "in_progress"},
+                    {"id": "T2", "description": "实现", "depends_on": ["T1"]},
+                ],
+                "开始",
+            )
+        elif self.calls == 2:
+            yield self._plan_call(
+                "plan-2",
+                [
+                    {"id": "T1", "description": "分析", "status": "completed"},
+                    {
+                        "id": "T2",
+                        "description": "实现",
+                        "depends_on": ["T1"],
+                        "status": "in_progress",
+                    },
+                ],
+                "分析完成",
+            )
+        else:
+            yield "完成"
+            yield ModelResponse(
+                content="完成",
+                tool_calls=None,
+                usage=None,
+                finish_reason="stop",
+            )
 
 
 @pytest.mark.asyncio
@@ -775,5 +843,84 @@ async def test_legacy_model_environment_does_not_populate_web_model_options(
                 )
                 assert started.status_code == 503
                 assert "设置中添加" in started.json()["detail"]
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_web_run_persists_plan_status_history_and_event(tmp_path):
+    db = Database(tmp_path / "app.db")
+    await db.initialize()
+    provider = PlanThenFinish()
+    await configure_models(db, [{"model_id": "model-a"}])
+    try:
+        with (
+            patch.object(server, "database", db),
+            patch(
+                "codeharness.api.agent_runs.create_runtime_provider",
+                return_value=provider,
+            ),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server.app),
+                base_url="http://test",
+            ) as client:
+                workspace = (
+                    await client.post(
+                        "/api/workspaces",
+                        json={"root_path": str(tmp_path)},
+                    )
+                ).json()
+                workspace_id = workspace["id"]
+                run_id = str(uuid.uuid4())
+                base = f"/api/workspaces/{workspace_id}/agent-runs/{run_id}"
+                started = await client.post(
+                    f"/api/workspaces/{workspace_id}/agent-runs",
+                    json={
+                        "run_id": run_id,
+                        "user_message": "实现功能",
+                        "permission_mode": "read-only",
+                    },
+                )
+                assert started.status_code == 200, started.text
+
+                state = None
+                for _ in range(300):
+                    state = (await client.get(base)).json()
+                    if state["status"] == "COMPLETED":
+                        break
+                    if state["status"] == "FAILED":
+                        raise AssertionError(state)
+                    await asyncio.sleep(0.01)
+                assert state["status"] == "COMPLETED", state
+                assert state["plan"]["revision"] == 2
+                assert state["plan"]["progress"]["completed"] == 1
+                assert state["plan"]["ready_tasks"] == []
+
+                latest = await client.get(base + "/plan")
+                assert latest.status_code == 200
+                assert latest.json()["tasks"][0]["derived_status"] == "completed"
+
+                messages = (
+                    await client.get(
+                        f"/api/workspaces/{workspace_id}/sessions/"
+                        f"{state['session_id']}/messages"
+                    )
+                ).json()
+                assistant = next(item for item in messages if item["role"] == "assistant")
+                assert assistant["plan"]["revision"] == 2
+
+                events = (
+                    await client.get(base + "/events")
+                ).text
+                assert '"type": "plan.updated"' in events
+
+        async with db.get_session() as session:
+            rows = (
+                await session.execute(
+                    EventTable.__table__.select().where(EventTable.run_id == run_id)
+                )
+            ).all()
+        assert any(row.type == "plan.updated" for row in rows)
     finally:
         await db.close()
