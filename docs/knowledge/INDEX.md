@@ -9,6 +9,7 @@
 
 ## Web 前端
 
+- [前后端拆仓与连接配置](repo-split-decoupling.md) - 运行时后端地址、CORS、同源模式、OpenAPI 快照与拆仓步骤
 - [流式多轮调用的处理过程与回答分离](streaming-process-answer-separation.md) - `model.started` 轮次边界、过程步骤提交、取消保存部分输出与重复工具启动合并
 - [浅色与深色主题](light-dark-theme.md) - 渲染前应用主题、浏览器持久化与固定 Tailwind 颜色的深色覆盖
 - [嵌套原生 Dialog 的 Escape 与焦点](nested-dialog-escape-focus.md) - 阻止子弹窗关闭事件误触外层，并按真实触发入口恢复焦点

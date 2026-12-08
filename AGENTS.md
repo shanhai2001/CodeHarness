@@ -129,9 +129,16 @@
 
 ## 本地服务端口
 
-- 前端：`http://127.0.0.1:5173`，在 `web/` 执行 `npm run dev`。
-- 后端：`http://127.0.0.1:8888`，在项目根目录执行 `python -m uvicorn codeharness.api.server:app --host 127.0.0.1 --port 8888`。
-- 前端 `/api` 代理固定转发到后端 8888。端口占用时先确认现有进程，不要静默切换端口或停止无关服务。
+- 后端：`http://127.0.0.1:8888`，优先执行 `codeharness-api --host 127.0.0.1 --port 8888`。
+- API 文档：`http://127.0.0.1:8888/docs`，健康检查：`http://127.0.0.1:8888/health`。
+- 前端是独立仓库，只通过 REST/SSE 连接后端；后端不依赖 Node.js 或前端构建产物。
+- 端口占用时先确认现有进程，不要静默切换端口或停止无关服务。
+
+## 多仓库边界
+
+- 本仓库是后端，不包含 Web 前端源码或前端构建产物。
+- 不通过跨仓库相对路径 import、修改 `sys.path` 或要求相邻仓库存在来完成构建和测试。
+- 前端地址、CORS 和连接配置通过公开 API 契约协调；修改接口时同步通知前端仓库并更新 OpenAPI 快照。
 
 ## 技术基线（V0.1）
 
@@ -208,7 +215,7 @@
 - **Python 包** - `codeharness`
 - **CLI 命令** - `codeharness`
 - **环境变量** - `CODEHARNESS_*`
-- **Web 仓库** - `codeharness-web`
+- **Web 独立仓库** - `CodeHarness-Web`
 
 ## 常见错误（避免）
 

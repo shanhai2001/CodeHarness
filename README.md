@@ -1,365 +1,184 @@
 # CodeHarness
 
-An AI-powered coding agent framework with multi-turn conversations and security-first design.
+CodeHarness 是本地优先的 AI Coding Agent 后端，提供 Agent Runtime、工具执行、工作空间、会话、Planner、Memory、Skills、MCP、模型供应商、可观测性、CLI、REST API 和 SSE。
 
-## Status
+Web 客户端是独立项目 CodeHarness-Web，当前推荐使用 Web `0.5.x` 连接本后端 `0.4.x`。
 
-**Version**: 0.2.0  
-**Tests**: 91 passing, 71% coverage  
-**Lines of Code**: ~4,800
+## 核心能力
 
-### What's New in V0.2 🎉
+- 多轮 Agent 会话、流式事件、工具调用、审批、取消与恢复
+- `read-only`、`workspace-write`、`trusted` 权限模式
+- 文件工具、Shell、Skills、MCP 和子 Agent 调度
+- SQLite 会话与运行状态、Planner DAG、长期与短期记忆
+- OpenAI 兼容模型供应商配置与模型能力发现
+- CLI、FastAPI REST API、SSE 和本地 MLflow 监控
 
-- **Multi-turn Conversations**: Continue conversations across multiple turns
-- **Interactive Mode**: REPL-style interface with Rich rendering
-- **Session Management**: Save and resume conversation history
-- **StateGraph Integration**: Full LangGraph StateGraph architecture
-- **Context Management**: Automatic token window management
+## 环境要求
 
-## Quick Start
+- Python 3.11+
+- macOS、Linux 或可运行 Python 的环境
+- 可选 Node.js 仅用于独立 Web 前端，后端不依赖 Node.js
 
-### Installation
+## 安装
 
 ```bash
-# Clone the repository
-git clone <repo-url>
-cd CodeHarness
-
-# Run setup script
-./setup_verify.sh
-
-# Set your API key
-export OPENAI_API_KEY=sk-...
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e '.[api,dev]'
 ```
 
-### Usage
+只运行 API 时可使用：
 
-**Interactive Mode (New in V0.2)**:
 ```bash
-# Start interactive conversation
-codeharness interactive
-
-# In interactive mode:
-You: What files are in this directory?
-Assistant: [lists files]
-
-You: Read main.py and explain it
-Assistant: [reads and explains]
-
-You: exit
+python -m pip install -e '.[api]'
 ```
 
-**Single Command (V0.1 style)**:
+## 启动 API
+
 ```bash
-codeharness start "Explain what this project does"
+cp .env.example .env
+codeharness-api --host 127.0.0.1 --port 8888
 ```
 
-**Session Management**:
+默认地址：
+
+- API：`http://127.0.0.1:8888`
+- OpenAPI：`http://127.0.0.1:8888/openapi.json`
+- 交互文档：`http://127.0.0.1:8888/docs`
+- 健康检查：`http://127.0.0.1:8888/health`
+
+也可以直接运行：
+
 ```bash
-# List past sessions
+python -m uvicorn codeharness.api.server:app --host 127.0.0.1 --port 8888
+```
+
+## CLI
+
+```bash
+codeharness interactive --workspace /path/to/project
+codeharness start "检查当前项目并说明结构"
 codeharness sessions
-
-# Resume a session
-codeharness resume <session-id>
-```
-
-## Features
-
-### ✅ V0.2 Features (Current)
-
-- **LangGraph StateGraph**
-  - Full state-based execution
-  - Conditional routing (model → tool → model)
-  - Checkpoint support for resume capability
-  - Iteration limits and safeguards
-
-- **Multi-turn Conversations**
-  - Session history loaded from database
-  - Context window management (token limits)
-  - Smart message trimming (keeps recent + system)
-  - Conversation continuity across turns
-
-- **Enhanced CLI**
-  - Interactive REPL mode with Rich rendering
-  - Colored output with panels and tables
-  - Progress indicators (spinners)
-  - Session listing and management
-  - Graceful error handling
-
-### ✅ V0.1 Features (Stable)
-
-- **Infrastructure Layer**
-  - SQLite database with SQLAlchemy 2.x (async)
-  - 8 tables: workspaces, sessions, runs, messages, tool_executions, interactions, events, checkpoints
-  - 4 repositories: Workspace, Session, Run, ToolExecution
-  - Configuration management with Pydantic Settings
-
-- **Workspace & Tools Layer**
-  - FileSystem with security checks (path validation, symlink detection)
-  - Version checking via SHA256 hashes
-  - 5 built-in tools:
-    - `read_file` - Read files with line numbers and pagination
-    - `write_file` - Create/overwrite files with version checking
-    - `edit_file` - Precise text replacement
-    - `list_files` - Directory listing
-    - `grep` - Recursive text search
-  - Tool registry system
-
-- **Model Adapter Layer**
-  - ModelProvider protocol for LLM abstraction
-  - OpenAI provider implementation (AsyncOpenAI)
-  - Tool call parsing and validation
-  - Streaming support
-
-- **Agent Runtime Layer**
-  - ToolExecutor with authorization
-  - Event system (EventBus)
-  - AgentService (V0.1) and AgentServiceV2 (V0.2)
-  - Model-tool execution loop
-
-### 🔄 Planned (Future Versions)
-
-- Streaming responses in interactive mode
-- More tools (shell execution, git operations)
-- Plugin system for custom tools
-- Cost tracking and budgets
-- Performance optimization
-- Rich CLI with progress display
-- Permission-based authorization
-- Shell command execution (trusted mode)
-
-## Architecture
-
-Five-layer architecture with StateGraph on top (V0.2):
-
-```
-┌─────────────────────────────────────┐
-│   Interaction Layer (CLI)           │  ← Rich rendering, interactive mode
-├─────────────────────────────────────┤
-│   Agent Layer (StateGraph)          │  ← LangGraph execution, multi-turn
-├─────────────────────────────────────┤
-│   Context Layer (Session)           │  ← History management, token limits
-├─────────────────────────────────────┤
-│   Workspace Layer (Tools)           │  ← File operations, 5 built-in tools
-├─────────────────────────────────────┤
-│   Infrastructure Layer (Database)   │  ← SQLite persistence, repositories
-└─────────────────────────────────────┘
-```
-
-**V0.2 StateGraph Flow**:
-```
-User Input → Load History → StateGraph:
-                             ├─ model_node (call LLM)
-                             ├─ tool_node (execute tools)
-                             └─ should_continue (routing)
-                             → Assistant Response
-```
-
-## Project Structure
-
-```
-src/codeharness/
-├── infrastructure/      # Database, models, repositories, config
-├── workspace/          # FileSystem, tools, registry
-├── agent/              # StateGraph, nodes, service, session manager
-│   ├── graph.py        # StateGraph builder
-│   ├── nodes.py        # Node functions
-│   ├── service_v2.py   # Multi-turn service
-│   └── session_manager.py  # History & context
-├── context/            # (Future) Advanced context building
-├── interaction/        # (Future) Enhanced interactions
-└── cli/                # CLI with interactive mode
-    ├── main.py         # Commands
-    └── interactive.py  # REPL mode
-
-tests/
-├── unit/              # Unit tests (91 tests)
-└── e2e/               # Integration tests (3 tests - to update)
-```
-
-## Installation
-
-```bash
-# Clone repository
-git clone <repo-url>
-cd CodeHarness
-
-# Install in development mode
-pip install -e ".[dev]"
-```
-
-## Usage
-
-### Basic CLI
-
-```bash
-# Start a new session
-codeharness start "Read the README file"
-
-# Resume a session
-codeharness resume <run_id>
-
-# List sessions
-codeharness list
-
-# Configuration
 codeharness config
 ```
 
-### Programmatic API
+`run_shell` 默认不可用。启用 `--allow-shell` 时仍要求 `trusted` 权限模式，并对命令逐次审批。审批是授权机制，不是沙箱。
 
-**V0.2 with Multi-turn**:
-```python
-from pathlib import Path
-from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
-from codeharness.agent.openai_provider import OpenAIProvider
-from codeharness.workspace.filesystem import FileSystem
-from codeharness.workspace.builtin_tools import create_builtin_tools
-from codeharness.workspace.tools import ToolRegistry
+## 配置
 
-# Setup
-workspace_path = Path("./my_project")
-fs = FileSystem(workspace_path)
+### 服务与数据
 
-tool_registry = ToolRegistry()
-for tool in create_builtin_tools(fs):
-    tool_registry.register(tool)
-
-model_provider = OpenAIProvider(
-    api_key="your-api-key",
-    model="gpt-4o-mini"
-)
-
-# Create service V2
-service = AgentServiceV2(
-    model_provider=model_provider,
-    tool_registry=tool_registry,
-    # ... other dependencies
-)
-
-# First turn
-request = RunRequest(
-    workspace_path=workspace_path,
-    user_message="What files are in this directory?"
-)
-result1 = await service.execute(request)
-print(result1.assistant_message)
-
-# Continue conversation with history
-request2 = RunRequest(
-    workspace_path=workspace_path,
-    user_message="Read the main.py file",
-    session_id=result1.run_id  # Continue session
-)
-result2 = await service.execute(request2, load_history=True)
-print(result2.assistant_message)
-```
-
-**V0.1 (Single-turn, still supported)**:
-```python
-from codeharness.agent.service import AgentService, RunRequest
-
-service = AgentService(...)  # Same setup
-request = RunRequest(
-    workspace_path=workspace_path,
-    user_message="Read and summarize the main.py file"
-)
-result = await service.execute(request)
-print(result.assistant_message)
-```
-
-## Testing
+默认数据目录为 `~/.codeharness`，默认数据库为 `~/.codeharness/app.db`。
 
 ```bash
-# Run all tests
-pytest
-
-# Run with coverage
-pytest --cov=src --cov-report=html
-
-# Run specific test suite
-pytest tests/unit/test_filesystem.py -v
-pytest tests/e2e/test_integration.py -v
-
-# Run V0.2 tests
-pytest tests/unit/test_graph.py -v
-pytest tests/unit/test_session_manager.py -v
-
-# Run with markers
-pytest -m "not slow"
+export CODEHARNESS_API_HOST=127.0.0.1
+export CODEHARNESS_API_PORT=8888
+export CODEHARNESS_API_DATA_DIR=~/.codeharness
+export CODEHARNESS_API_DATABASE_PATH=~/.codeharness/app.db
 ```
 
-**Test Statistics**:
-- Total: 91 tests (all passing ✅)
-- V0.1: 82 tests
-- V0.2: 9 tests (StateGraph + Session)
-- Coverage: 71%
+### 模型供应商
 
-## Development
+Web API 路径的模型执行只使用数据库中的供应商和模型配置。请在 CodeHarness-Web 的“设置 → 模型供应商”中配置服务地址、凭据和模型，或通过 `/api/settings/providers` 管理。
 
-### Code Quality
+`OPENAI_API_KEY`、`CODEHARNESS_MODEL__*` 等环境变量不会自动成为 Web Run 的模型配置；CLI 与 Web 的模型配置来源应按当前实现分别核实。
+
+### CORS
+
+默认允许本机 Vite 开发来源：
 
 ```bash
-# Format code
-black src tests
-
-# Lint
-ruff check src tests
-
-# Type check
-mypy src
+export CODEHARNESS_API_CORS_ORIGINS='http://127.0.0.1:5173,http://localhost:5173'
 ```
 
-### Database
-
-The system uses SQLite with async support:
-
-- `app.db` - Application data (sessions, runs, messages, tools)
-- `checkpoints.db` - LangGraph state (future)
-
-Location: `~/.codeharness/workspaces/<workspace_id>/`
-
-## Security Features
-
-- **Path Validation**: All file operations validated within workspace root
-- **Symlink Protection**: External symlinks rejected
-- **Version Checking**: Hash-based conflict detection prevents data loss
-- **Permission Modes**: read-only, workspace-write, trusted (future)
-- **Tool Authorization**: Authorization checks before execution
-
-## Configuration
-
-Configuration via environment variables (`.env` file):
+也可以使用 JSON 数组：
 
 ```bash
-# Model Configuration
-CODEHARNESS_MODEL__API_KEY=your-api-key
-CODEHARNESS_MODEL__BASE_URL=https://api.openai.com/v1
-CODEHARNESS_MODEL__MODEL=gpt-4o
-CODEHARNESS_MODEL__TEMPERATURE=0.7
-
-# Agent Configuration
-CODEHARNESS_AGENT__MAX_ITERATIONS=50
-CODEHARNESS_AGENT__MAX_TOOL_CONCURRENCY=1
-
-# Logging
-CODEHARNESS_LOGGING__LEVEL=INFO
+export CODEHARNESS_API_CORS_ORIGINS='["http://127.0.0.1:5173"]'
 ```
 
-## Documentation
+CORS 不是认证机制。只允许明确可信的完整来源，不要使用任意来源通配符。
 
-See `docs/V2/` for detailed architecture and design documentation.
+### 可观测性
 
-## Contributing
+```bash
+export CODEHARNESS_OBSERVABILITY__ENABLED=false
+```
 
-This is a personal project in active development. Feedback and suggestions welcome!
+需要本地 Trace 时启用嵌入式模式：
 
-## License
+```bash
+export CODEHARNESS_OBSERVABILITY__ENABLED=true
+export CODEHARNESS_OBSERVABILITY__MODE=embedded
+```
 
-MIT License
+监控接口当前只允许后端本机访问。
 
-## Credits
+## 工作空间与安全边界
 
-Developed with assistance from Claude (Anthropic).
+- 工作空间目录、Git Worktree、Shell、Skills、MCP、模型密钥和 Agent 数据都属于后端运行环境。
+- 远程前端选择目录时，选择的是后端机器上的路径。
+- 默认只监听 loopback。不要在没有认证、HTTPS 或安全隧道的情况下将可执行 Shell、读写文件或管理密钥的 API 暴露到公网。
+- 路径必须位于授权工作空间内；写入操作需要预期哈希；`edit_file` 必须唯一匹配。
+- 审批不等于沙箱隔离。
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+当前版本定位为本地单用户服务。远程访问安全方案未完成前，不应宣称支持安全的跨机器公网部署。
+
+## 测试
+
+```bash
+CODEHARNESS_OBSERVABILITY__ENABLED=false pytest -q --no-cov
+```
+
+常用快速回归：
+
+```bash
+pytest -q --no-cov \
+  tests/unit/test_api.py \
+  tests/unit/test_api_cli.py \
+  tests/unit/test_filesystem_api.py \
+  tests/integration/test_agent_web.py
+```
+
+当前环境的全量测试可能存在既有分词环境差异和沙箱权限失败，提交前应报告实际结果，不得把跳过或环境失败写成通过。
+
+## API 契约
+
+- REST 契约源：FastAPI 自动生成的 OpenAPI。
+- 导出快照：
+
+```bash
+python scripts/export_openapi.py --output contracts/openapi.json
+```
+
+- SSE 事件、结束和错误语义由后端测试和前端事件客户端共同验证，不依赖 OpenAPI 表达。
+
+## 项目结构
+
+```text
+src/codeharness/
+├── agent/            # Agent Runtime、模型、节点、工具执行
+├── api/              # FastAPI、CLI API 入口、设置与运行接口
+├── cli/              # 命令行入口
+├── collaboration/    # 子 Agent 与 Worktree
+├── context/          # 上下文与长期记忆
+├── infrastructure/   # SQLite、配置、凭据和仓储
+├── mcp/              # MCP 客户端与管理
+├── observability/    # MLflow Trace 与查询
+├── planner/          # DAG 任务规划
+├── skills/           # Skill 发现、信任和运行
+└── workspace/        # 文件系统、路径验证和 Worktree
+tests/
+├── unit/
+├── integration/
+└── e2e/
+```
+
+## 贡献
+
+参考 `CONTRIBUTING.md` 和 `AGENTS.md`。禁止直接在 `main` 开发；提交前运行相关测试并报告真实结果。
+
+## 许可证
+
+MIT License，详见 `LICENSE`。

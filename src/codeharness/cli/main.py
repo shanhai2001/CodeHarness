@@ -7,6 +7,7 @@ import click
 from rich.console import Console
 from rich.prompt import Confirm, Prompt
 
+from codeharness import __version__
 from codeharness.agent.events import Event, EventType
 from codeharness.agent.service_v2 import ExecutionResult, RunRequest
 from codeharness.cli.interactive import display_run_result, display_session_list
@@ -24,7 +25,7 @@ console = Console()
 
 
 @click.group()
-@click.version_option(version="0.7.0", prog_name="codeharness")
+@click.version_option(version=__version__, prog_name="codeharness")
 def cli() -> None:
     """CodeHarness - an AI-powered coding agent."""
 

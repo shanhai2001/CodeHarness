@@ -1,20 +1,31 @@
 """FastAPI service for CodeHarness."""
 import asyncio
+import json
 import logging
 import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.exc import IntegrityError
 
+from codeharness import __version__
 from codeharness.agent.model import ModelMessage, ModelProvider
 from codeharness.agent.process import build_process_steps
 from codeharness.agent.provider_service import create_runtime_provider
+from codeharness.api.agent_runs import make_agent_router
+from codeharness.api.mcp import load_mcp_configs, make_mcp_router
+from codeharness.api.memory import make_memory_router
+from codeharness.api.observability import make_observability_router
+from codeharness.api.settings import make_settings_router
+from codeharness.api.skills import make_skills_router
 from codeharness.context.extraction import MemoryExtractionWorker
 from codeharness.context.mem0_adapter import close_mem0_adapters
 from codeharness.infrastructure.config import CodeHarnessConfig
@@ -30,7 +41,6 @@ from codeharness.infrastructure.repositories import (
 )
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
 from codeharness.mcp import McpRuntimeRegistry
-from codeharness.api.mcp import load_mcp_configs
 from codeharness.observability import lifecycle as observability_lifecycle
 from codeharness.planner.manager import DatabasePlanStore, snapshot_from_stored
 from codeharness.workspace.filesystem import FileSystem
@@ -120,14 +130,63 @@ class MessageResponse(BaseModel):
     plan: dict | None = None
 
 
-class ServiceConfig(BaseModel):
+class ServiceConfig(BaseSettings):
     """Service configuration."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="CODEHARNESS_API_",
+        env_nested_delimiter="__",
+        case_sensitive=False,
+        extra="ignore",
+    )
 
     host: str = "127.0.0.1"
     port: int = 8888
     data_dir: str = "~/.codeharness"
     database_path: str = "~/.codeharness/app.db"
     max_concurrent_runs: int = 1
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: [
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+        ]
+    )
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value):
+        """Accept JSON arrays or comma-separated origins from environment variables."""
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("["):
+                parsed = json.loads(stripped)
+                if not isinstance(parsed, list):
+                    raise ValueError("CORS origins must be a JSON array or comma-separated list")
+                value = parsed
+            else:
+                value = [item.strip() for item in stripped.split(",") if item.strip()]
+        if not isinstance(value, list):
+            raise ValueError("CORS origins must be a JSON array or comma-separated list")
+        return [cls._validate_cors_origin(origin) for origin in value]
+
+    @staticmethod
+    def _validate_cors_origin(origin: object) -> str:
+        """Validate an exact browser origin and reject wildcards or paths."""
+        if not isinstance(origin, str):
+            raise ValueError("CORS origins must be strings")
+        candidate = origin.strip()
+        if candidate == "*":
+            raise ValueError("CORS origins must not use the wildcard '*'")
+        parsed = urlsplit(candidate)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"Invalid CORS origin: {origin!r}")
+        if parsed.username or parsed.password:
+            raise ValueError("CORS origins must not contain credentials")
+        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise ValueError("CORS origins must contain only scheme, host, and optional port")
+        return f"{parsed.scheme}://{parsed.netloc}"
 
 
 # Global state
@@ -227,21 +286,23 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="CodeHarness API",
     description="AI-powered coding agent with multi-turn conversations",
-    version="0.4.0",
+    version=__version__,
     lifespan=lifespan,
 )
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ServiceConfig().cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+    max_age=600,
+)
 
-from codeharness.api.agent_runs import make_agent_router
 app.include_router(make_agent_router(lambda: database, configured_data_dir, mcp_registry))
-from codeharness.api.settings import make_settings_router
 app.include_router(make_settings_router(lambda: database, configured_data_dir))
-from codeharness.api.memory import make_memory_router
 app.include_router(make_memory_router(lambda: database, configured_data_dir))
-from codeharness.api.skills import make_skills_router
 app.include_router(make_skills_router(lambda: database, configured_data_dir))
-from codeharness.api.mcp import make_mcp_router
 app.include_router(make_mcp_router(lambda: database, configured_data_dir, mcp_registry))
-from codeharness.api.observability import make_observability_router
 app.include_router(
     make_observability_router(
         configured_data_dir,
@@ -883,7 +944,7 @@ async def health_check():
     """Health check endpoint."""
     return {
         "status": "healthy",
-        "version": "0.4.0",
+        "version": __version__,
         "database": "connected" if database else "not connected",
     }
 

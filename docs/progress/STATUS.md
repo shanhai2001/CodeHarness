@@ -1,5 +1,18 @@
 # CodeHarness 开发进度
 
+## 多仓库工作空间与前后端解耦（2026-12-08）
+- 工作包：按 `codeharness-one-workspace-design.md` 完成 P0 解耦、本地仓库迁移和前端独立仓库拆分。
+- 已完成：新增前端统一连接配置，支持运行时地址、`VITE_BACKEND_URL`、同源代理和连接测试；切换后端时清理旧 SSE、会话、工作空间和待恢复请求。
+- 已完成：Vite 代理与缓存改为前端仓库内可配置；修复无效 run stream 方法；删除后端废弃 Python Web 原型及测试。
+- 已完成：后端新增 `codeharness-api`、`CODEHARNESS_API_*` 配置和精确 CORS 白名单；默认仅监听 loopback。
+- 已完成：前端补齐 Vitest、测试脚本、连接测试、OpenAPI 快照测试、README、AGENTS、LICENSE 和 CI。
+- 已完成：顶层 `CodeHarness-One` 文档已准备；过期阶段报告已归档到后端 `docs/archive/`。
+- 待执行：移动仓库到 `CodeHarness-One/CodeHarness`，使用 `git subtree split` 拆出 `CodeHarness-Web`，再从后端移除 `web/`。
+- 验证：后端定向 74 passed；前端 Vitest 14 passed；OpenAPI 快照已生成且前后端副本一致。
+- 已修正：CORS 拒绝通配符、凭据、路径和查询参数；CLI `--version` 改为读取包版本，避免与 API 版本漂移。
+- 待确认：GitHub 最终地址/可见性、是否推送、远程部署安全和 Benchmark/RSI 集成。
+- 下一步：在两个全新克隆目录做最终验收，再由用户确认 GitHub 建仓与推送。
+
 ## Planner DAG 任务规划（2026-12-08）
 - 工作包：按 `docs/v3/planner_design.md` 完成 P0：数据模型、DAG 校验、派生状态、`update_plan`、持久化、上下文恢复、事件、Web/CLI 任务列表。
 - 已完成：新增 `src/codeharness/planner/`，使用 Pydantic 表示任务快照，使用标准库 `graphlib` 做拓扑排序与环检测；拒绝重复 ID、未知/自/重复依赖、非法状态、未完成依赖的进行中/已完成任务、直接删除非 pending 任务、复用已删除 ID、修改执行中任务依赖。

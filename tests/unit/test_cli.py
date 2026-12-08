@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from click.testing import CliRunner
 
+from codeharness import __version__
 from codeharness.agent.events import Event, EventBus, EventType
 from codeharness.cli.main import _render_events, cli
 
@@ -14,7 +15,7 @@ def test_cli_version():
     runner = CliRunner()
     result = runner.invoke(cli, ["--version"])
     assert result.exit_code == 0
-    assert "0.7.0" in result.output
+    assert __version__ in result.output
 
 
 def test_cli_start_with_prompt_reports_missing_database_model(tmp_path: Path):

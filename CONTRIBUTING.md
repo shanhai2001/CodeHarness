@@ -11,34 +11,33 @@ Thank you for your interest in contributing to CodeHarness!
 git clone <repo-url>
 cd CodeHarness
 
-# Run setup script
-./setup_verify.sh
-
-# This will:
-# - Check Python version (3.11+ required)
-# - Install dependencies
-# - Run tests
-# - Verify installation
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e '.[api,dev]'
+codeharness-api --host 127.0.0.1 --port 8888
 ```
 
 ### Project Structure
 
 ```
 src/codeharness/
-├── infrastructure/      # Database, models, repositories
-├── workspace/          # File operations and tools
-├── agent/              # Model integration and execution
-├── context/            # (Future) Context management
-├── interaction/        # (Future) CLI rendering
-└── cli/                # Command-line interface
+├── agent/              # Agent Runtime、模型与工具执行
+├── api/                # FastAPI REST/SSE 服务
+├── cli/                # 命令行入口
+├── collaboration/      # 子 Agent 与 Worktree
+├── context/            # 上下文与记忆
+├── infrastructure/     # SQLite、配置与仓储
+├── mcp/                # MCP 客户端与管理
+├── observability/      # 本地 Trace 与监控
+├── planner/            # DAG 规划
+├── skills/             # Skill 发现与运行
+└── workspace/          # 文件系统、路径验证与 Worktree
 
 tests/
-├── unit/              # Unit tests
-└── e2e/               # Integration tests
-
-examples/
-├── demo.py            # Demo without API key
-└── integration_test.py # Test with real API
+├── unit/
+├── integration/
+└── e2e/
 ```
 
 ## Development Workflow
@@ -46,17 +45,14 @@ examples/
 ### Running Tests
 
 ```bash
-# All tests
-pytest
+# Full test suite
+CODEHARNESS_OBSERVABILITY__ENABLED=false pytest -q --no-cov
 
 # With coverage
 pytest --cov=src --cov-report=html
 
 # Specific test file
 pytest tests/unit/test_filesystem.py -v
-
-# Watch mode (requires pytest-watch)
-ptw
 ```
 
 ### Code Quality
@@ -75,15 +71,11 @@ mypy src
 black src tests && ruff check src tests && mypy src
 ```
 
-### Running the Demo
+### Running the API
 
 ```bash
-# Demo without API key
-python examples/demo.py
-
-# Integration test with real API (requires OPENAI_API_KEY)
-export OPENAI_API_KEY=your-key
-python examples/integration_test.py
+codeharness-api --host 127.0.0.1 --port 8888
+curl http://127.0.0.1:8888/health
 ```
 
 ## Making Changes
@@ -91,9 +83,9 @@ python examples/integration_test.py
 ### 1. Create a Branch
 
 ```bash
-git checkout -b feature/your-feature-name
+git switch -c feat/your-feature-name main
 # or
-git checkout -b fix/bug-description
+git switch -c fix/bug-description main
 ```
 
 ### 2. Write Tests
@@ -117,10 +109,7 @@ Follow the existing code style:
 
 ```bash
 # Run tests
-pytest
-
-# Run demo
-python examples/demo.py
+CODEHARNESS_OBSERVABILITY__ENABLED=false pytest -q --no-cov
 
 # Try the CLI
 codeharness start "test your feature"
@@ -148,6 +137,8 @@ Commit message format:
 
 ### 6. Push and Create PR
 
+推送和创建 PR 前必须获得仓库所有者授权。
+
 ```bash
 git push origin feature/your-feature-name
 # Then create a Pull Request on GitHub
@@ -157,15 +148,15 @@ git push origin feature/your-feature-name
 
 ### High Priority
 
-1. **Full LangGraph Integration**
-   - Implement StateGraph
-   - Add checkpoint/resume
-   - Multi-turn conversations
+1. **Agent Runtime Reliability**
+   - Interrupt and recovery semantics
+   - Durable tool execution
+   - Cancellation and unknown-state handling
 
 2. **CLI Improvements**
-   - Rich rendering
-   - Progress bars
-   - Interactive mode
+   - Event rendering
+   - Approval UX
+   - Session recovery
 
 3. **Context Management**
    - System prompts
@@ -185,26 +176,26 @@ git push origin feature/your-feature-name
    - Approval workflows
 
 6. **Tool Enhancements**
-   - Shell command execution
-   - Git operations
-   - File watching
+   - MCP interoperability
+   - Skill lifecycle
+   - Worktree isolation
 
 ### Good First Issues
 
 7. **Documentation**
-   - More examples
+   - API and SSE examples
    - Architecture diagrams
-   - Tutorial videos
+   - Troubleshooting guides
 
 8. **Testing**
-   - Increase coverage
-   - More edge cases
-   - Performance tests
+   - Recovery edge cases
+   - Contract regression tests
+   - Cross-platform checks
 
 9. **Developer Experience**
    - Better error messages
-   - Logging improvements
-   - Debug mode
+   - Structured logging
+   - Local diagnostics
 
 ## Code Style Guidelines
 
