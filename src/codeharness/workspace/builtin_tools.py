@@ -1,6 +1,7 @@
 """Built-in tools for file and workspace operations."""
+import asyncio
 import os
-import subprocess
+import signal
 from typing import Any
 
 from codeharness.workspace.filesystem import FileSystem
@@ -295,46 +296,89 @@ class RunShellTool:
                 environment[key] = value
         return environment
 
-    def execute(self, arguments: dict[str, Any], context: dict[str, Any]) -> ToolResult:
+    async def execute(
+        self,
+        arguments: dict[str, Any],
+        context: dict[str, Any],
+    ) -> ToolResult:
         command = arguments["command"]
         cwd = self.filesystem.validate_path(arguments.get("cwd", "."))
         timeout = arguments.get("timeout", 120)
         if not cwd.is_dir():
             return ToolResult(status="error", error=f"Command cwd is not a directory: {cwd}")
 
+        process = None
         try:
-            completed = subprocess.run(
+            process = await asyncio.create_subprocess_shell(
                 command,
                 cwd=cwd,
                 env=self._safe_environment(),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                shell=True,
-                check=False,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
             )
-        except subprocess.TimeoutExpired:
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                process.communicate(),
+                timeout=timeout,
+            )
+        except TimeoutError:
+            await _terminate_process(process)
             return ToolResult(
                 status="error",
                 error=f"Command timed out after {timeout} seconds",
             )
+        except asyncio.CancelledError:
+            await _terminate_process(process)
+            raise
         except OSError as error:
+            await _terminate_process(process)
             return ToolResult(status="error", error=f"Failed to start command: {error}")
 
         output_limit = 1024 * 1024
-        stdout = completed.stdout[:output_limit]
-        stderr = completed.stderr[:output_limit]
+        stdout = stdout_bytes.decode("utf-8", errors="replace")[:output_limit]
+        stderr = stderr_bytes.decode("utf-8", errors="replace")[:output_limit]
         content = {
-            "status": "success" if completed.returncode == 0 else "error",
-            "exit_code": completed.returncode,
+            "status": "success" if process.returncode == 0 else "error",
+            "exit_code": process.returncode,
             "stdout": stdout,
             "stderr": stderr,
-            "truncated": len(completed.stdout) > output_limit or len(completed.stderr) > output_limit,
+            "truncated": (
+                len(stdout_bytes) > output_limit or len(stderr_bytes) > output_limit
+            ),
         }
-        if completed.returncode == 0:
+        if process.returncode == 0:
             return ToolResult(status="success", content=content)
-        error = stderr.strip() or stdout.strip() or f"Command exited with code {completed.returncode}"
+        error = (
+            stderr.strip()
+            or stdout.strip()
+            or f"Command exited with code {process.returncode}"
+        )
         return ToolResult(status="error", error=error, content=content)
+
+
+async def _terminate_process(process: asyncio.subprocess.Process | None) -> None:
+    if process is None:
+        return
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(process.pid, signal.SIGTERM)
+        else:
+            process.terminate()
+    except ProcessLookupError:
+        pass
+    try:
+        await asyncio.wait_for(process.wait(), timeout=3)
+    except TimeoutError:
+        pass
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+    except ProcessLookupError:
+        pass
+    if process.returncode is None:
+        await process.wait()
 
 
 def create_builtin_tools(filesystem: FileSystem, *, allow_shell: bool = False) -> list:

@@ -16,11 +16,13 @@ from codeharness.agent.provider_service import (
     normalize_base_url,
     validate_metadata_provider_id,
 )
+from codeharness.infrastructure.config import CodeHarnessConfig
 from codeharness.infrastructure.credentials import LocalCredentialStore
 from codeharness.infrastructure.models import ConfiguredModel, ModelProvider
 from codeharness.infrastructure.repositories import (
     ModelConfigurationRepository,
     ProviderRepository,
+    SubagentSettingsRepository,
 )
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
 
@@ -102,6 +104,18 @@ class DiscoveryResponse(BaseModel):
     updated_count: int
     metadata_available: bool
     message: str
+
+
+class SubagentSettingsResponse(BaseModel):
+    enabled: bool
+    source: str
+    max_concurrent: int
+    max_total: int
+    timeout_seconds: int
+
+
+class SubagentSettingsUpdate(BaseModel):
+    enabled: bool
 
 
 def _provider_response(
@@ -237,6 +251,35 @@ def make_settings_router(
             "presets": [preset.as_dict() for preset in PROVIDER_PRESETS],
             "providers": response,
         }
+
+    @router.get("/subagents", response_model=SubagentSettingsResponse)
+    async def get_subagent_settings():
+        config = CodeHarnessConfig().subagents
+        async with database().get_session() as session:
+            setting = await SubagentSettingsRepository(session).get(config.enabled)
+        return SubagentSettingsResponse(
+            enabled=setting.enabled,
+            source=setting.source,
+            max_concurrent=config.max_concurrent,
+            max_total=config.max_total,
+            timeout_seconds=config.timeout_seconds,
+        )
+
+    @router.patch("/subagents", response_model=SubagentSettingsResponse)
+    async def update_subagent_settings(request: SubagentSettingsUpdate):
+        config = CodeHarnessConfig().subagents
+        async with database().get_session() as session:
+            setting = await SubagentSettingsRepository(session).set_enabled(
+                request.enabled
+            )
+            await session.commit()
+        return SubagentSettingsResponse(
+            enabled=setting.enabled,
+            source=setting.source,
+            max_concurrent=config.max_concurrent,
+            max_total=config.max_total,
+            timeout_seconds=config.timeout_seconds,
+        )
 
     @router.post("/providers", response_model=ProviderResponse)
     async def create_provider(request: ProviderCreate):

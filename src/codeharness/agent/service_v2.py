@@ -1,5 +1,6 @@
 """Agent service V2 with LangGraph StateGraph."""
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -75,6 +76,7 @@ class RunRequest:
     workspace_id: str | None = "default"
     existing_run_id: str | None = None
     skill_ids: list[str] | None = None
+    use_memory: bool = True
 
 
 @dataclass
@@ -117,6 +119,9 @@ class AgentServiceV2:
         tool_result_store: ToolResultStore | None = None,
         memory_job_repo: MemoryJobRepository | None = None,
         skill_service: SkillService | None = None,
+        approval_handler: Callable[[dict, dict], Awaitable[object]] | None = None,
+        workspace_path: Path | None = None,
+        subagent_manager: Any | None = None,
     ) -> None:
         """
         Initialize agent service V2.
@@ -159,6 +164,9 @@ class AgentServiceV2:
         self.tool_result_store = tool_result_store
         self.memory_job_repo = memory_job_repo
         self.skill_service = skill_service
+        self.approval_handler = approval_handler
+        self.workspace_path = workspace_path
+        self.subagent_manager = subagent_manager
         if (
             skill_service is not None
             and not tool_registry.has_tool(LoadSkillTool.name)
@@ -190,6 +198,9 @@ class AgentServiceV2:
             tool_result_store=tool_result_store,
             context_manager=self.context_manager,
             skill_service=skill_service,
+            approval_handler=approval_handler,
+            workspace_path=workspace_path or Path("."),
+            subagent_manager=subagent_manager,
         )
         self.graph: Any = self.graph_builder.build()
 
@@ -625,7 +636,11 @@ class AgentServiceV2:
 
             # Combine history with new message
             all_messages = messages + [lc_user_message]
-            if self.memory_service is not None and request.workspace_id is not None:
+            if (
+                request.use_memory
+                and self.memory_service is not None
+                and request.workspace_id is not None
+            ):
                 block = await self.memory_service.context_block(
                     query=request.user_message,
                     workspace_id=request.workspace_id,

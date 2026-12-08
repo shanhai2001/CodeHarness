@@ -1,5 +1,25 @@
 # CodeHarness 开发进度
 
+## 子 Agent 调度、Worktree 与产品接入（2026-12-08）
+- 工作包：按 `docs/v3/subagent_design_v2.md` 完成阶段一至阶段三：Run 级核心闭环、Git Worktree 隔离、Web/CLI 接入与验收。
+- 已完成：`SubagentManager` 按父 Run 隔离，默认并发 4、总数 8、执行时限 300 秒；支持异步 `spawn`、不取消底层任务的 `wait` 超时、等待实际停止的 `cancel`、审批中断桥接和父 Run 关闭时回收全部子任务。CLI 每次新建主 Run 会重置调度作用域，创建计数不会跨对话累计；即使子 Runtime 吞掉取消，超时也会通过 `Timeout.expired()` 正确记为失败。
+- 已完成：`explorer` 强制只读且默认 shared；`worker` 继承父权限且默认 worktree。子 Agent 不注册调度工具，无法递归创建孙 Agent；Explorer 不开放写入、Shell 和 MCP。
+- 已完成：`spawn_agent`、`wait_agent`、`cancel_agent` 已接入主 Agent 的 `ToolExecutor`；`PersistedSubagentRunner` 使用现有 `AgentServiceV2` 和独立隐藏 Session/Run，子 Run 禁用长期记忆并写入 `parent_run_id`、`agent_type`。
+- 已完成：`workspace/worktree.py` 基于当前 HEAD 创建唯一分支和目录，支持仓库子目录映射、父目录脏状态警告、staged/unstaged/untracked/ignored/conflict/HEAD 变化检查；仅在干净且 HEAD 未变时使用非强制命令清理，不使用 `--force` 或 `git branch -D`。
+- 已完成：Worker 的审批通过父 LangGraph `interrupt` 呈现，问题包含父 Run、子 Run、工作目录和具体操作；等待、恢复、取消审批均有测试覆盖。
+- 已完成：`runs` 表保存父 Run、角色、隔离方式、Worktree 路径、分支、基线、变更文件、清理状态和警告；旧 SQLite 数据库增量补列；状态 API 返回这些字段。
+- 已完成：设置页新增持久化“子 Agent 调度”开关，默认关闭；数据库值覆盖 `CODEHARNESS_SUBAGENTS__ENABLED` 默认值，关闭后 API 和 CLI 的下一轮运行都不注册调度工具。
+- 已完成：父子生命周期与审批事件合并到父运行事件流，Web 过程卡片展示角色、任务、状态、耗时、结果，Worker 额外展示隔离方式、变更摘要、保留目录、分支和警告；CLI 展示角色、任务、状态、耗时和结果。流式界面和后端历史过程构建都会过滤子模型/工具事件，不污染父时间线或取消后的部分回答。
+- 已完成：`run_shell` 改为异步子进程并使用独立进程组；取消或超时先发 `SIGTERM`，3 秒后对整组强杀，即使父 Shell 已退出也会清理忽略终止信号的子进程。
+- 验证：后端全量 `533 collected, 530 passed, 1 skipped, 2 failed`（关闭嵌入式可观测性并在沙箱外执行进程检查）。两项失败仍是既有 `test_oversized_input_fails_before_model` 与 `test_large_history_fails_instead_of_discarding`，原因是当前环境 `tiktoken` 对 32,000 个 `x` 的估算未达到测试预期上限；本次未修改分词器或该测试。受限沙箱内直接运行还会因 `ps` 与 `~/.codeharness` 的 `chmod` 被拒绝而额外失败，已单独复跑排除代码回归。
+- 验证：新增 Web/CLI 产品级集成测试，父 Agent 通过真实 API/CLI Runtime 创建两个 Explorer、执行 `wait_agent`、返回父回答，并核对子 Run、事件、历史过程卡片及 CLI 第二次 Run 的作用域重置。
+- 验证：浏览器使用真实模型 `Qwen4 35B-A3B` 在 `CodeHarness` 工作空间创建两个 Explorer，实际读取 `docs/V2` 与 `docs/v3`；两个子任务分别耗时 44.7 秒和 39.2 秒，卡片展示任务、状态、耗时、结果和隔离方式，父 Agent 汇总真实结果；刷新后历史卡片仍可恢复。
+- 验证：子 Agent 定向测试覆盖两个 Explorer 并行、真实 Worker Worktree 写入、同文件并行隔离、父目录脏状态、非 Git/冲突、未跟踪/ignored/新提交保留、重启后未完成任务保持未知且保留有修改的 Worktree、审批中断恢复、执行超时、吞掉取消的超时、取消及孤儿进程、CLI Run 作用域重置、设置 API 和过程卡片；Ruff（忽略仓库既有 `UP042`）与 `git diff --check` 通过。
+- 验证：前端 `type-check`、`lint`、生产构建通过。
+- 未验证：未使用真实供应商模型完成双 Worker 端到端开发和集成。
+- 限制：shared Worker 没有并行写冲突保护；Worktree 不是安全沙箱；隔离 Worker 不开放 MCP，shared Worker 的 MCP 仍依赖其自身工作目录约束；没有子 Agent 独立详情页或 Worktree 管理页；现有 MLflow 未单独验收子 Agent 父子 Span。
+- 下一步：已完成自动化与真实模型 Explorer 验收，准备提交并合并到 `main`；尚未推送远端。
+
 ## 只读模式隐藏写类工具（2026-12-08）
 - 工作包：修复只读模式下模型仍能看到 `write_file` / `edit_file`、先答应写文件再调用失败的问题。
 - 已完成：新增 `src/codeharness/agent/tool_policy.py` 统一按权限模式计算模型可见工具；`read-only` 下剔除 `write_file`、`edit_file`，`workspace-write` / `trusted` 保持不变。

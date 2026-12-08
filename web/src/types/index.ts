@@ -139,6 +139,14 @@ export interface ProviderSettings {
   providers: ProviderConfiguration[];
 }
 
+export interface SubagentSettings {
+  enabled: boolean;
+  source: 'settings' | 'environment' | 'default';
+  max_concurrent: number;
+  max_total: number;
+  timeout_seconds: number;
+}
+
 export interface ProviderMutation {
   preset_id?: string | null;
   name?: string;

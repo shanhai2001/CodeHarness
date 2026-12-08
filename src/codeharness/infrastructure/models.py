@@ -1,5 +1,5 @@
 """Domain models for CodeHarness."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Any
@@ -89,6 +89,15 @@ class Run:
     usage_total_tokens: int | None
     created_at: datetime
     updated_at: datetime
+    parent_run_id: str | None = None
+    agent_type: str = "main"
+    isolation: str | None = None
+    worktree_path: str | None = None
+    worktree_branch: str | None = None
+    worktree_base_commit: str | None = None
+    worktree_changed_files: list[str] = field(default_factory=list)
+    worktree_cleaned: bool = False
+    worktree_warnings: list[str] = field(default_factory=list)
 
 
 @dataclass

@@ -34,7 +34,9 @@ import {
   deleteProvider,
   discoverProviderModels,
   getProviderSettings,
+  getSubagentSettings,
   refreshConfiguredModel,
+  updateSubagentSettings,
   updateConfiguredModel,
   updateProvider,
 } from '../services/api';
@@ -173,6 +175,7 @@ export default function SettingsDialog({
   const formReturnFocus = useRef<HTMLElement | null>(null);
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ['provider-settings'], queryFn: getProviderSettings });
+  const subagents = useQuery({ queryKey: ['subagent-settings'], queryFn: getSubagentSettings });
   const [section, setSection] = useState<Section>(initialSection);
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -216,6 +219,27 @@ export default function SettingsDialog({
   const refreshQueries = async () => {
     await queryClient.invalidateQueries({ queryKey: ['provider-settings'] });
     await queryClient.invalidateQueries({ queryKey: ['model-options'] });
+  };
+
+  const toggleSubagents = async () => {
+    const current = subagents.data;
+    if (!current || busy !== null) return;
+    setBusy('subagent');
+    setNotice(null);
+    try {
+      const updated = await updateSubagentSettings(!current.enabled);
+      queryClient.setQueryData(['subagent-settings'], updated);
+      setNotice({
+        kind: 'success',
+        text: updated.enabled
+          ? '子 Agent 调度已启用；下一轮运行将注册调度工具。'
+          : '子 Agent 调度已关闭；下一轮运行不会注册调度工具。',
+      });
+    } catch (error) {
+      setNotice({ kind: 'error', text: errorText(error) });
+    } finally {
+      setBusy(null);
+    }
   };
 
   const showProviderList = () => {
@@ -555,6 +579,45 @@ export default function SettingsDialog({
                     })}
                   </div>
                   <p className="mt-3 text-xs leading-5 text-[#888]">主题偏好会保存在当前浏览器。</p>
+                </div>
+                <div className="mt-4 rounded-2xl border border-[#e6e6e2] p-4 sm:p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#f0f0ed] text-[#555]">
+                      <Sparkles size={19} aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-base font-semibold">子 Agent 调度</h4>
+                        <span className="rounded-full bg-[#f1f1ed] px-2 py-0.5 text-[10px] font-medium text-[#777]">实验功能</span>
+                      </div>
+                      <p className="mt-0.5 text-sm leading-6 text-[#777]">
+                        允许主 Agent 创建只读 Explorer 或隔离 Worktree 中的 Worker。默认关闭。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={subagents.data?.enabled || false}
+                      aria-label={subagents.data?.enabled ? '关闭子 Agent 调度' : '启用子 Agent 调度'}
+                      onClick={() => void toggleSubagents()}
+                      disabled={subagents.isLoading || subagents.isError || busy !== null}
+                      className={`mt-1 h-5 w-9 shrink-0 rounded-full p-0.5 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#777] disabled:cursor-not-allowed disabled:opacity-40 ${subagents.data?.enabled ? 'bg-[#202020]' : 'bg-[#d2d2ce]'}`}
+                    >
+                      <span className={`block h-4 w-4 rounded-full bg-white transition-transform ${subagents.data?.enabled ? 'translate-x-4' : 'translate-x-0'}`} />
+                    </button>
+                  </div>
+                  {subagents.isError ? (
+                    <p role="alert" className="mt-3 text-xs text-[#8b3730]">无法读取子 Agent 设置，请检查后端连接。</p>
+                  ) : subagents.isLoading ? (
+                    <p className="mt-3 text-xs text-[#888]">正在读取设置…</p>
+                  ) : (
+                    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#888]">
+                      <span>并发 {subagents.data?.max_concurrent ?? '-'} · 总数 {subagents.data?.max_total ?? '-'}</span>
+                      <span>单任务 {subagents.data?.timeout_seconds ?? '-'} 秒</span>
+                      <span>{subagents.data?.source === 'environment' ? '继承环境变量默认值' : subagents.data?.source === 'settings' ? '由设置覆盖' : '默认关闭'}</span>
+                    </div>
+                  )}
+                  <p className="mt-2 text-xs leading-5 text-[#999]">Worktree 是隔离手段，不是安全沙箱；Worker 的 Shell 和外部工具仍按父权限审批。</p>
                 </div>
               </section>
             ) : section === 'memory' ? (

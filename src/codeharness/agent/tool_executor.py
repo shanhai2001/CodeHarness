@@ -114,6 +114,9 @@ class ToolExecutor:
             "ask_user",
             "remember_memory",
             "load_skill",
+            "spawn_agent",
+            "wait_agent",
+            "cancel_agent",
         }:
             return AuthzDecision(action="allow", reason="")
         if tool_call.name in {"write_file", "edit_file"}:

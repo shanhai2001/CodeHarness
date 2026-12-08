@@ -80,6 +80,39 @@ class RunTable(Base):
     usage_total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    parent_run_id: Mapped[str | None] = mapped_column(
+        String,
+        ForeignKey("runs.id"),
+        nullable=True,
+    )
+    agent_type: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+        default="main",
+        server_default="main",
+    )
+    isolation: Mapped[str | None] = mapped_column(String, nullable=True)
+    worktree_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    worktree_branch: Mapped[str | None] = mapped_column(String, nullable=True)
+    worktree_base_commit: Mapped[str | None] = mapped_column(String, nullable=True)
+    worktree_changed_files: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="[]",
+        server_default="[]",
+    )
+    worktree_cleaned: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+    )
+    worktree_warnings: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="[]",
+        server_default="[]",
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -87,6 +120,7 @@ class RunTable(Base):
             name="check_status",
         ),
         Index("idx_runs_session", "session_id", "created_at"),
+        Index("idx_runs_parent", "parent_run_id", "created_at"),
         Index(
             "idx_runs_status",
             "status",
@@ -358,6 +392,21 @@ class MemorySettingsTable(Base):
     extraction_model_config_id: Mapped[str | None] = mapped_column(String, nullable=True)
     user_scope_id: Mapped[str] = mapped_column(String, nullable=False, default="local")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class SubagentSettingsTable(Base):
+    """Single-row subagent scheduling feature setting."""
+
+    __tablename__ = "subagent_settings"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default="default")
+    enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+    )
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 

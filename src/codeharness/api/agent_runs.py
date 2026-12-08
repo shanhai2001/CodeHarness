@@ -31,9 +31,17 @@ from codeharness.agent.provider_service import (
 )
 from codeharness.agent.service_v2 import AgentServiceV2, RunRequest
 from codeharness.agent.tool_executor import ToolExecutionStateUnknown, ToolExecutor
+from codeharness.collaboration.manager import (
+    IsolationMode,
+    ParentRunContext,
+    SubagentManager,
+)
+from codeharness.collaboration.runtime import build_subagent_manager
+from codeharness.collaboration.tools import register_subagent_tools
 from codeharness.context.memory import MemoryService
 from codeharness.context.offloading import ReadToolResultTool, ToolResultStore
 from codeharness.context.runtime import MemoryConfigurationError, build_memory_runtime
+from codeharness.infrastructure.config import CodeHarnessConfig
 from codeharness.infrastructure.credentials import LocalCredentialStore
 from codeharness.infrastructure.database import Database
 from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
@@ -45,6 +53,7 @@ from codeharness.infrastructure.repositories import (
     ProviderRepository,
     RunRepository,
     SessionRepository,
+    SubagentSettingsRepository,
     WorkspaceRepository,
 )
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
@@ -87,6 +96,7 @@ def make_agent_router(
 ) -> APIRouter:
     router = APIRouter()
     tasks: dict[str, asyncio.Task] = {}
+    active_subagent_managers: dict[str, SubagentManager] = {}
     skill_manager: SkillManager | None = None
     skill_manager_dir: Path | None = None
 
@@ -279,6 +289,7 @@ def make_agent_router(
         mode,
         bus,
         context_window: int = 8000,
+        subagent_manager: SubagentManager | None = None,
     ):
         registry = ToolRegistry()
         registry.register(AskUserTool())
@@ -307,6 +318,8 @@ def make_agent_router(
                 Path(workspace.root_path) if workspace is not None else Path.cwd(),
             )
             await mcp_manager.register_tools(registry)
+        if subagent_manager is not None:
+            register_subagent_tools(registry, subagent_manager)
         try:
             memory_runtime = await build_memory_runtime(
                 session,
@@ -338,24 +351,65 @@ def make_agent_router(
             skill_service=skill_service,
             mcp_manager=mcp_manager,
             mcp_manager_owned=False,
+            subagent_manager=subagent_manager,
         )
 
     async def work(db: Database, provider, run_id: str, workspace_id: str | None, answer=None):
         bus = EventBus()
         service = None
+        result = None
+        manager = active_subagent_managers.get(run_id)
         queue: asyncio.Queue = asyncio.Queue()
-        for kind in (EventType.MODEL_STARTED, EventType.MODEL_COMPLETED, EventType.MODEL_STREAM_CHUNK,
-                     EventType.TOOL_STARTED, EventType.TOOL_COMPLETED, EventType.TOOL_FAILED):
+        subagent_event_types = (
+            EventType.SUBAGENT_STARTED,
+            EventType.SUBAGENT_COMPLETED,
+            EventType.SUBAGENT_FAILED,
+            EventType.SUBAGENT_APPROVAL_REQUESTED,
+            EventType.SUBAGENT_APPROVAL_ANSWERED,
+        )
+        for kind in (
+            EventType.MODEL_STARTED,
+            EventType.MODEL_COMPLETED,
+            EventType.MODEL_STREAM_CHUNK,
+            EventType.TOOL_STARTED,
+            EventType.TOOL_COMPLETED,
+            EventType.TOOL_FAILED,
+            *subagent_event_types,
+        ):
             def capture(event, kind=kind):
                 # Tool arguments and results can contain sensitive project content.
+                subagent_fields = {
+                    key: event.data[key]
+                    for key in (
+                        "parent_run_id",
+                        "agent_id",
+                        "agent_type",
+                        "workspace_path",
+                        "task",
+                        "isolation",
+                        "status",
+                        "result",
+                        "error",
+                        "duration_ms",
+                        "branch",
+                        "base_commit",
+                        "changed_files",
+                        "worktree_cleaned",
+                        "warnings",
+                        "question",
+                        "answer",
+                        "approval_id",
+                    )
+                    if key in event.data
+                }
                 if kind == EventType.MODEL_STREAM_CHUNK:
-                    data = {"text": event.data.get("text", "")}
+                    data = {**subagent_fields, "text": event.data.get("text", "")}
                 elif kind == EventType.MODEL_COMPLETED:
-                    data = {"tool_calls": event.data.get("tool_calls", 0)}
+                    data = {**subagent_fields, "tool_calls": event.data.get("tool_calls", 0)}
                 elif kind in (EventType.TOOL_STARTED, EventType.TOOL_COMPLETED, EventType.TOOL_FAILED):
-                    data = {"tool": event.data.get("tool", "")}
+                    data = {**subagent_fields, "tool": event.data.get("tool", "")}
                 else:
-                    data = {}
+                    data = subagent_fields
                 queue.put_nowait((kind.value, data))
             bus.subscribe(kind, capture)
 
@@ -402,6 +456,55 @@ def make_agent_router(
                     if provider_config_id
                     else None
                 )
+                if (
+                    manager is None
+                    and workspace_id is not None
+                    and await SubagentSettingsRepository(session).effective_enabled(
+                        CodeHarnessConfig().subagents.enabled
+                    )
+                ):
+                    workspace = await WorkspaceRepository(session).get(
+                        workspace_id
+                    )
+                    if workspace is not None:
+                        parent = ParentRunContext(
+                            run_id=run_id,
+                            session_id=run.session_id,
+                            workspace_id=workspace.id,
+                            workspace_path=Path(workspace.root_path),
+                            permission_mode=mode,
+                        )
+
+                        async def extra_tools(spec, child_workspace):
+                            if (
+                                mcp_registry is None
+                                or spec.isolation is IsolationMode.WORKTREE
+                            ):
+                                return ()
+                            child_registry = await mcp_registry.manager_for(
+                                workspace_id,
+                                child_workspace,
+                            )
+                            discovered = ToolRegistry()
+                            await child_registry.register_tools(discovered)
+                            return [
+                                discovered.get(name)
+                                for name in discovered.tool_names()
+                            ]
+
+                        manager = build_subagent_manager(
+                            parent=parent,
+                            database=db,
+                            model_provider=provider,
+                            data_dir=Path(get_data_dir()),
+                            event_bus=bus,
+                            config=CodeHarnessConfig().subagents,
+                            context_window=context_window_for_model(
+                                configured_model
+                            ),
+                            extra_tools_factory=extra_tools,
+                        )
+                        active_subagent_managers[run_id] = manager
                 service = await service_for(
                     db,
                     provider,
@@ -410,6 +513,7 @@ def make_agent_router(
                     mode,
                     bus,
                     context_window_for_model(configured_model),
+                    manager,
                 )
                 if answer is None:
                     result = await service.execute(RunRequest(workspace_path=Path("."), workspace_id=workspace_id,
@@ -429,6 +533,13 @@ def make_agent_router(
                 await session.commit()
             queue.put_nowait(("run.status", {"status": "FAILED"}))
         finally:
+            keep_manager = (
+                result is not None and result.status == RunStatus.WAITING_USER
+            )
+            if manager is not None and not keep_manager:
+                await manager.close()
+                if active_subagent_managers.get(run_id) is manager:
+                    active_subagent_managers.pop(run_id, None)
             if service is not None:
                 await service.close()
             queue.put_nowait(None)
@@ -639,6 +750,13 @@ def make_agent_router(
                 "error": run.error, "created_at": run.created_at.isoformat(), "question": question,
                 "permission_mode": mode.value, "model_id": selected_model,
                 "model_config_id": provider_config_id, "reasoning_effort": reasoning_effort,
+                "parent_run_id": run.parent_run_id, "agent_type": run.agent_type,
+                "isolation": run.isolation, "worktree_path": run.worktree_path,
+                "worktree_branch": run.worktree_branch,
+                "worktree_base_commit": run.worktree_base_commit,
+                "worktree_changed_files": run.worktree_changed_files,
+                "worktree_cleaned": run.worktree_cleaned,
+                "worktree_warnings": run.worktree_warnings,
                 "execution_state": "unknown" if run.status in (RunStatus.CREATED, RunStatus.RUNNING) and run_id not in tasks else "known"}
 
     @router.get("/api/workspaces/{workspace_id}/sessions/{session_id}/active-agent-run")
@@ -793,6 +911,9 @@ def make_agent_router(
                 pass
             if tasks.get(run_id) is task:
                 tasks.pop(run_id, None)
+        manager = active_subagent_managers.pop(run_id, None)
+        if manager is not None:
+            await manager.close()
         try:
             async with db.get_session() as session:
                 events = await AgentRunRepository(session).events_after(run_id, 0)
