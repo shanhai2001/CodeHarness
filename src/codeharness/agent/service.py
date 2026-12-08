@@ -12,7 +12,8 @@ from codeharness.agent.tool_parser import (
     tool_definition_to_openai,
     validate_tool_arguments,
 )
-from codeharness.infrastructure.models import Run, RunStatus, Session
+from codeharness.agent.tool_policy import visible_tool_definitions
+from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
 from codeharness.infrastructure.repositories import RunRepository, SessionRepository
 from codeharness.workspace.tools import ToolRegistry
 
@@ -127,7 +128,10 @@ class AgentService:
             messages = [ModelMessage(role="user", content=request.user_message)]
 
             # Get tool definitions
-            tool_definitions = self.tool_registry.list_tools()
+            tool_definitions = visible_tool_definitions(
+                self.tool_registry.list_tools(),
+                getattr(self.tool_executor, "permission_mode", PermissionMode.READ_ONLY),
+            )
             openai_tools = [tool_definition_to_openai(td) for td in tool_definitions]
 
             # Call model

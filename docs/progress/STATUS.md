@@ -1,5 +1,14 @@
 # CodeHarness 开发进度
 
+## 只读模式隐藏写类工具（2026-12-08）
+- 工作包：修复只读模式下模型仍能看到 `write_file` / `edit_file`、先答应写文件再调用失败的问题。
+- 已完成：新增 `src/codeharness/agent/tool_policy.py` 统一按权限模式计算模型可见工具；`read-only` 下剔除 `write_file`、`edit_file`，`workspace-write` / `trusted` 保持不变。
+- 已完成：模型调用（`nodes.model_node`）、上下文预算与快照（`AgentServiceV2._tool_definitions`）、旧版 `AgentService` 均接入同一过滤规则；执行层 `ToolExecutor.authorize` 的既有拒绝逻辑保留，作为纵深防御。
+- 验证：新增 `tests/unit/test_tool_policy.py`，覆盖过滤函数和只读/可写模式下实际发给模型的工具列表；定向测试 `5 passed`；`test_graph`、`test_agent`、`test_integration` 回归 `39 passed`；对修改文件运行 Ruff 检查通过。
+- 未验证：未启动前后端做浏览器端真实对话验收。
+- 限制：`run_shell` 仍对只读模式可见（执行时会被拒绝），本次只按需求剔除写文件类工具。
+- 下一步：等待用户验收；分支 `feat/tool-filter-read-only` 尚未提交，提交需用户确认。
+
 ## MCP 接入（2026-12-07）
 - 工作包：按 `docs/v3/mcp_integration.md` 接入官方 MCP Python SDK，打通 STDIO / Streamable HTTP / SSE 连接、工具发现、审批调用和管理界面。
 - 已完成：锁定 `mcp==1.30.0`；新增配置校验、`mcpServers` 导入、`${ENV}` 引用解析、脱敏和连接指纹；每个 Server 使用独立 owner task 管理 SDK 上下文，支持分页发现、刷新、重连、超时、断连和关闭清理。

@@ -75,6 +75,7 @@ class AgentGraphBuilder:
             hook_registry=self.hook_registry,
             context_manager=self.context_manager,
             skill_service=self.skill_service,
+            permission_mode=self.tool_executor.permission_mode,
         )
 
         tool_fn = partial(

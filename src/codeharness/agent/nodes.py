@@ -27,10 +27,12 @@ from codeharness.agent.tool_parser import (
     tool_definition_to_openai,
     validate_tool_arguments,
 )
+from codeharness.agent.tool_policy import visible_tool_definitions
 from codeharness.context.manager import ContextManager
 from codeharness.context.offloading import ToolResultStore
 from codeharness.context.token_counter import BudgetPlanner, TokenCounter
 from codeharness.hooks import HookEvent, HookRegistry
+from codeharness.infrastructure.models import PermissionMode
 from codeharness.observability import (
     annotate,
     record_llm_call,
@@ -181,6 +183,7 @@ async def model_node(
     hook_registry: HookRegistry | None = None,
     context_manager: ContextManager | None = None,
     skill_service: SkillService | None = None,
+    permission_mode: PermissionMode | str = PermissionMode.READ_ONLY,
 ) -> dict:
     """
     Call the LLM model with current state.
@@ -225,6 +228,7 @@ async def model_node(
         tool_definitions = hook_context.get("tools", tool_definitions)
     else:
         state_messages = context_messages
+    tool_definitions = visible_tool_definitions(tool_definitions, permission_mode)
     if context_manager is not None:
         prepared = await context_manager.prepare(
             state_messages,

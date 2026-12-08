@@ -26,6 +26,7 @@ from codeharness.agent.model import (
 )
 from codeharness.agent.state import AgentState
 from codeharness.agent.tool_executor import ToolExecutionStateUnknown, ToolExecutor
+from codeharness.agent.tool_policy import visible_tool_definitions
 from codeharness.context.compaction import (
     ContextCompactor,
     deserialize_messages,
@@ -40,7 +41,7 @@ from codeharness.context.token_counter import (
     TokenCounter,
 )
 from codeharness.hooks import HookEvent, HookRegistry
-from codeharness.infrastructure.models import Run, RunStatus, Session
+from codeharness.infrastructure.models import PermissionMode, Run, RunStatus, Session
 from codeharness.infrastructure.repositories import (
     ContextSnapshotRepository,
     MemoryJobRepository,
@@ -344,11 +345,14 @@ class AgentServiceV2:
             return []
         if not isinstance(definitions, list):
             return []
-        return [
-            definition
-            for definition in definitions
-            if isinstance(definition, ToolDefinition)
-        ]
+        return visible_tool_definitions(
+            (
+                definition
+                for definition in definitions
+                if isinstance(definition, ToolDefinition)
+            ),
+            getattr(self.tool_executor, "permission_mode", PermissionMode.READ_ONLY),
+        )
 
     async def _save_context_snapshot(self, run_id: str, final_state: dict) -> None:
         if self.snapshot_repo is None:
