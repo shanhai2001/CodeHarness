@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../store';
 import { ApiError, answerAgentQuestion, cancelAgentRun, getActiveAgentRun, getAgentRun, getSessionMessages, getWorkspace, recoverAgentRun, startAgentRun } from '../services/api';
-import type { AgentMode, AgentQuestion, ProcessStep, ReasoningEffort } from '../types';
+import type { AgentMode, AgentQuestion, PlanSnapshot, ProcessStep, ReasoningEffort } from '../types';
 
 type Tracked = { workspaceId: string; sessionId: string; runId: string };
 type Pending = { workspaceId: string; runId: string };
@@ -77,6 +77,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
   const [question, setQuestion] = useState<AgentQuestion | null>(null);
   const [streamText, setStreamText] = useState('');
   const [processSteps, setProcessSteps] = useState<ProcessStep[]>([]);
+  const [plan, setPlan] = useState<PlanSnapshot | null>(null);
   const [unknown, setUnknown] = useState(false);
   const [runMode, setRunMode] = useState<AgentMode | null>(null);
   const [runModel, setRunModel] = useState<string | null>(null);
@@ -138,6 +139,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     setAnswerError(null);
     resetStream();
     setProcessSteps([]);
+    setPlan(null);
     setUnknown(false);
     setRunMode(null);
     setRunModel(null);
@@ -173,6 +175,12 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
         setRunMode(run.permission_mode);
         setRunModel(run.model_config_id || run.model_id);
         setRunEffort(run.reasoning_effort);
+        const incomingPlan = run.plan;
+        if (incomingPlan) {
+          setPlan((current) => (
+            current && current.revision > incomingPlan.revision ? current : incomingPlan
+          ));
+        }
         if (run.status === 'WAITING_USER') {
           source?.close();
           setQuestion(run.question);
@@ -187,6 +195,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
           useAppStore.getState().setMessages(messages);
           resetStream();
           setProcessSteps([]);
+          setPlan(null);
           setQuestion(null);
           setIsLoading(false);
           setUnknown(false);
@@ -244,6 +253,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
               result?: string;
               error?: string;
               duration_ms?: number;
+              plan?: PlanSnapshot;
             };
           };
           if (item.sequence && item.sequence <= cursor.current) return;
@@ -340,6 +350,12 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
               ));
             });
           }
+          if (item.type === 'plan.updated' && item.data.plan) {
+            const next = item.data.plan as PlanSnapshot;
+            setPlan((current) => (
+              current && current.revision > next.revision ? current : next
+            ));
+          }
           if (item.type === 'run.status' || item.type === 'snapshot') {
             source?.close(); source = null;
             void refresh();
@@ -362,6 +378,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     setError(null);
     resetStream();
     setProcessSteps([]);
+    setPlan(null);
     const runId = crypto.randomUUID();
     remember({ workspaceId, runId });
     try {
@@ -474,5 +491,5 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
     }
   }, [tracked, setError]);
 
-  return { begin, answer, cancel, question, answerError, answerPending, streamText, processSteps, unknown, tracked, runMode, runModel, runEffort, check, recover };
+  return { begin, answer, cancel, question, answerError, answerPending, streamText, processSteps, plan, unknown, tracked, runMode, runModel, runEffort, check, recover };
 }

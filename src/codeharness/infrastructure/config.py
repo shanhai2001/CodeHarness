@@ -197,6 +197,15 @@ class SubagentConfig(BaseModel):
         return self
 
 
+class PlannerConfig(BaseModel):
+    """Optional DAG planner feature gate."""
+
+    enabled: bool = Field(
+        default=True,
+        description="Expose update_plan and inject Planner guidance",
+    )
+
+
 class LoggingConfig(BaseSettings):
     """Logging configuration."""
 
@@ -263,6 +272,7 @@ class CodeHarnessConfig(BaseSettings):
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     subagents: SubagentConfig = Field(default_factory=SubagentConfig)
+    planner: PlannerConfig = Field(default_factory=PlannerConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
 

@@ -149,7 +149,7 @@ export default function ChatContainer({ onOpenMcp }: { onOpenMcp?: () => void })
     if (shouldAutoScrollRef.current) {
       scrollToBottom(false);
     }
-  }, [messages, agent.streamText, agent.processSteps, scrollToBottom]);
+  }, [messages, agent.streamText, agent.processSteps, agent.plan, scrollToBottom]);
 
   useEffect(() => {
     const textarea = inputRef.current;
@@ -268,12 +268,13 @@ export default function ChatContainer({ onOpenMcp }: { onOpenMcp?: () => void })
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
-  const liveMessage: Message | null = agent.streamText || agent.processSteps.length > 0 ? {
+  const liveMessage: Message | null = agent.streamText || agent.processSteps.length > 0 || agent.plan ? {
     id: 'agent-stream',
     role: 'assistant',
     content: agent.streamText,
     timestamp: new Date().toISOString(),
     process_steps: agent.processSteps,
+    plan: agent.plan,
     streaming: true,
   } : null;
 

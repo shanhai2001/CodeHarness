@@ -59,6 +59,7 @@ from codeharness.infrastructure.repositories.durable_tool_execution import (
 )
 from codeharness.mcp import McpManager, McpServerConfig
 from codeharness.observability import lifecycle as observability_lifecycle
+from codeharness.planner.manager import DatabasePlanStore, PlanManager
 from codeharness.skills.service import SkillManager
 from codeharness.workspace.builtin_tools import AskUserTool, create_builtin_tools
 from codeharness.workspace.filesystem import FileSystem
@@ -433,6 +434,11 @@ async def open_cli_runtime(
                 mcp_manager=mcp_manager,
                 skill_service=skill_service,
                 subagent_manager=subagent_manager,
+                planner_manager=(
+                    PlanManager(DatabasePlanStore(database), event_bus=event_bus)
+                    if CodeHarnessConfig().planner.enabled
+                    else None
+                ),
             )
             memory_worker = MemoryExtractionWorker(
                 session_factory=database.session_factory,

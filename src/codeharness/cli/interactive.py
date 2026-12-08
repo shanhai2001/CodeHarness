@@ -197,6 +197,13 @@ def format_event(event: Event) -> str:
         tool = event.data.get("tool", "unknown")
         error = event.data.get("error", "unknown")
         return f"✗ Tool failed: {tool} ({error})"
+    elif event.type == EventType.PLAN_UPDATED:
+        plan = event.data.get("plan") or {}
+        progress = plan.get("progress") or {}
+        return (
+            f"Plan updated (revision {plan.get('revision')}, "
+            f"{progress.get('completed', 0)}/{progress.get('total', 0)} completed)"
+        )
     else:
         return f"Event: {event.type.value}"
 

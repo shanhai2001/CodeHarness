@@ -60,6 +60,8 @@ from codeharness.observability import (
     traced_span,
     update_trace_summary,
 )
+from codeharness.planner.manager import PlanManager
+from codeharness.planner.tools import UpdatePlanTool
 from codeharness.skills.service import SkillService
 from codeharness.skills.tools import LoadSkillTool
 from codeharness.workspace.builtin_tools import AskUserTool
@@ -122,6 +124,7 @@ class AgentServiceV2:
         approval_handler: Callable[[dict, dict], Awaitable[object]] | None = None,
         workspace_path: Path | None = None,
         subagent_manager: Any | None = None,
+        planner_manager: PlanManager | None = None,
     ) -> None:
         """
         Initialize agent service V2.
@@ -167,6 +170,12 @@ class AgentServiceV2:
         self.approval_handler = approval_handler
         self.workspace_path = workspace_path
         self.subagent_manager = subagent_manager
+        self.planner_manager = planner_manager
+        if (
+            planner_manager is not None
+            and not tool_registry.has_tool(UpdatePlanTool.name)
+        ):
+            tool_registry.register(UpdatePlanTool(planner_manager))
         if (
             skill_service is not None
             and not tool_registry.has_tool(LoadSkillTool.name)
@@ -201,6 +210,7 @@ class AgentServiceV2:
             approval_handler=approval_handler,
             workspace_path=workspace_path or Path("."),
             subagent_manager=subagent_manager,
+            planner_manager=planner_manager,
         )
         self.graph: Any = self.graph_builder.build()
 

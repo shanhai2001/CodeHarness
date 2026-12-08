@@ -32,6 +32,7 @@ from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
 from codeharness.mcp import McpRuntimeRegistry
 from codeharness.api.mcp import load_mcp_configs
 from codeharness.observability import lifecycle as observability_lifecycle
+from codeharness.planner.manager import DatabasePlanStore, snapshot_from_stored
 from codeharness.workspace.filesystem import FileSystem
 
 logger = logging.getLogger(__name__)
@@ -116,6 +117,7 @@ class MessageResponse(BaseModel):
     timestamp: datetime
     process_steps: list[ProcessStepResponse] = Field(default_factory=list)
     cancelled: bool = False
+    plan: dict | None = None
 
 
 class ServiceConfig(BaseModel):
@@ -470,6 +472,13 @@ async def list_session_messages(workspace_id: str, session_id: str):
 
         runs = await RunRepository(db_session).list_by_session(session_id)
         events = await AgentRunRepository(db_session).events_for_runs([run.id for run in runs])
+        try:
+            plans = await DatabasePlanStore(database).load_many([run.id for run in runs])
+        except Exception:
+            # Plan display is additive; conversation history must still load if
+            # the optional planner store is unavailable or inconsistent.
+            logger.warning("Failed to load plans for session %s", session_id)
+            plans = {}
         messages = []
         for run in reversed(runs):
             if run.user_message:
@@ -480,7 +489,8 @@ async def list_session_messages(workspace_id: str, session_id: str):
                 run.result,
                 cancelled=cancelled,
             )
-            if run.result or (cancelled and process_steps):
+            has_plan = run.id in plans
+            if run.result or (cancelled and process_steps) or has_plan:
                 messages.append(
                     MessageResponse(
                         id=f"{run.id}-assistant",
@@ -489,6 +499,11 @@ async def list_session_messages(workspace_id: str, session_id: str):
                         timestamp=run.updated_at,
                         process_steps=process_steps,
                         cancelled=cancelled,
+                        plan=(
+                            snapshot_from_stored(plans[run.id]).model_dump(mode="json")
+                            if run.id in plans
+                            else None
+                        ),
                     )
                 )
         return messages

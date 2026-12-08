@@ -29,6 +29,8 @@ class EventType(str, Enum):
     SUBAGENT_APPROVAL_REQUESTED = "subagent.approval.requested"
     SUBAGENT_APPROVAL_ANSWERED = "subagent.approval.answered"
 
+    PLAN_UPDATED = "plan.updated"
+
 
 @dataclass
 class Event:

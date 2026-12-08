@@ -29,6 +29,10 @@
 
 - [子 Agent Worktree、审批与异步 Shell 清理](subagent-worktree-runtime.md) - 进程组强杀、保守清理、父图审批桥接与测试替身兼容
 
+## Planner
+
+- [Planner DAG 运行约束](planner-dag-runtime.md) - 快照 revision、派生状态、执行中依赖不可变、上下文去重与事件恢复
+
 ## 可观测性
 
 - [MLflow 本地可观测性与中文监控 UI](mlflow-observability.md) - 公共查询层、摘要 tags、同端口挂载、属性白名单和进程清理

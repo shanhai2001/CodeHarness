@@ -43,6 +43,8 @@ from codeharness.observability import (
     set_span_outputs,
     traced_span,
 )
+from codeharness.planner.context import plan_context, planner_instructions
+from codeharness.planner.manager import PlanManager
 from codeharness.skills.service import SkillService
 from codeharness.workspace.tools import (
     ToolCall,
@@ -53,6 +55,7 @@ from codeharness.workspace.tools import (
 
 AVAILABLE_SKILLS_MARKER = "[CodeHarness available skills]"
 SKILL_CONTEXT_MARKER = "[CodeHarness Skill:"
+PLAN_CONTEXT_MESSAGE_NAME = "codeharness_plan"
 
 
 def _message_text(message) -> str:
@@ -140,6 +143,27 @@ def _with_skill_context(
     return [*blocks, *base]
 
 
+async def _inject_plan_context(
+    messages: list,
+    planner_manager: PlanManager | None,
+    run_id: str,
+) -> list:
+    if planner_manager is None:
+        return messages
+    snapshot = await planner_manager.get(run_id)
+    content = (
+        plan_context(snapshot)
+        if snapshot is not None
+        else planner_instructions()
+    )
+    base = [
+        message
+        for message in messages
+        if getattr(message, "name", None) != PLAN_CONTEXT_MESSAGE_NAME
+    ]
+    return [HumanMessage(content=content, name=PLAN_CONTEXT_MESSAGE_NAME), *base]
+
+
 def _valid_activations(
     skill_service: SkillService | None,
     activations: list[dict[str, str]] | None,
@@ -186,6 +210,7 @@ async def model_node(
     hook_registry: HookRegistry | None = None,
     context_manager: ContextManager | None = None,
     skill_service: SkillService | None = None,
+    planner_manager: PlanManager | None = None,
     permission_mode: PermissionMode | str = PermissionMode.READ_ONLY,
 ) -> dict:
     """
@@ -216,6 +241,11 @@ async def model_node(
             available_context=available_context,
             activations=activated_skills,
         )
+    context_messages = await _inject_plan_context(
+        context_messages,
+        planner_manager,
+        state["run_id"],
+    )
     if hook_registry is not None:
         hook_context = await hook_registry.trigger(
             HookEvent.BEFORE_MODEL_CALL,

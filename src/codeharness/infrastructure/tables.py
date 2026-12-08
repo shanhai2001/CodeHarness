@@ -129,6 +129,29 @@ class RunTable(Base):
     )
 
 
+class RunPlanTable(Base):
+    """Latest DAG plan snapshot for one run; no historical versions are kept."""
+
+    __tablename__ = "run_plans"
+
+    run_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("runs.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    plan_data: Mapped[str] = mapped_column(Text, nullable=False)
+    retired_task_ids: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="[]",
+        server_default="[]",
+    )
+    explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class AgentRunTable(Base):
     """Immutable authorization selected for an agent run."""
 
