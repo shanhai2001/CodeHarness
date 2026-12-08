@@ -1,4 +1,6 @@
 """Authorized long-term memory lifecycle on top of Mem0."""
+from __future__ import annotations
+
 import re
 import uuid
 from datetime import datetime
