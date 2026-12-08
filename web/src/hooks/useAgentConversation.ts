@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../store';
 import { ApiError, answerAgentQuestion, cancelAgentRun, getActiveAgentRun, getAgentRun, getSessionMessages, getWorkspace, recoverAgentRun, startAgentRun } from '../services/api';
+import { backendUrl } from '../services/connection';
 import type { AgentMode, AgentQuestion, PlanSnapshot, ProcessStep, ReasoningEffort } from '../types';
 
 type Tracked = { workspaceId: string; sessionId: string; runId: string };
@@ -226,7 +227,7 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
 
     const connect = () => {
       if (!alive || source) return;
-      source = new EventSource(`/api/workspaces/${tracked.workspaceId}/agent-runs/${tracked.runId}/events?after=${cursor.current}`);
+      source = new EventSource(backendUrl(`/api/workspaces/${tracked.workspaceId}/agent-runs/${tracked.runId}/events?after=${cursor.current}`));
       source.onmessage = (event) => {
         if (!alive || !current(tracked.workspaceId, tracked.sessionId)) return;
         try {

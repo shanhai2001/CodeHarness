@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import RequestRecovery from '../RequestRecovery';
 import * as useApi from '../../hooks/useApi';
@@ -154,18 +154,16 @@ describe('RequestRecovery', () => {
 
     renderComponent();
 
-    // Wait for onRecovered to be called
-    await waitFor(() => {
-      expect(mockOnRecovered).toHaveBeenCalled();
-    });
+    expect(mockOnRecovered).toHaveBeenCalled();
 
-    // Fast-forward 5 seconds
-    vi.advanceTimersByTime(5000);
+    // Each tick schedules the next one, so flush React effects between seconds.
+    for (let second = 0; second < 5; second += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    }
 
-    await waitFor(() => {
-      expect(mockOnDismiss).toHaveBeenCalled();
-    });
-
+    expect(mockOnDismiss).toHaveBeenCalled();
     vi.useRealTimers();
   });
 });

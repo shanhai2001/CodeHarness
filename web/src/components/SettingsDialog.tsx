@@ -50,6 +50,7 @@ import type { Theme } from '../theme';
 import McpSettingsPanel from './McpSettingsPanel';
 import MemorySettingsPanel from './MemorySettingsPanel';
 import SkillsSettingsPanel from './SkillsSettingsPanel';
+import ConnectionSettingsPanel from './ConnectionSettingsPanel';
 
 type Section = 'general' | 'providers' | 'memory' | 'skills' | 'mcp';
 type Notice = { kind: 'success' | 'error'; text: string } | null;
@@ -580,6 +581,7 @@ export default function SettingsDialog({
                   </div>
                   <p className="mt-3 text-xs leading-5 text-[#888]">主题偏好会保存在当前浏览器。</p>
                 </div>
+                <ConnectionSettingsPanel />
                 <div className="mt-4 rounded-2xl border border-[#e6e6e2] p-4 sm:p-5">
                   <div className="flex items-start gap-3">
                     <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#f0f0ed] text-[#555]">

@@ -36,15 +36,20 @@ import type {
   SkillListResponse,
   SubagentSettings,
 } from '../types';
+import { backendUrl } from './connection';
 
 const API_BASE = '/api';
+
+function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  return fetch(backendUrl(path), init);
+}
 
 async function agentRequest<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60000);
   try {
-    response = await fetch(url, { ...init, signal: controller.signal });
+    response = await apiFetch(url, { ...init, signal: controller.signal });
   } catch {
     throw new ApiError('网络连接失败，无法确认操作状态。请检查运行状态。', undefined, true);
   } finally {
@@ -481,32 +486,32 @@ export class ApiError extends Error {
 
 // Workspaces
 export async function getWorkspaces(): Promise<Workspace[]> {
-  const response = await fetch(`${API_BASE}/workspaces`);
+  const response = await apiFetch(`${API_BASE}/workspaces`);
   if (!response.ok) throw new Error('Failed to fetch workspaces');
   return response.json();
 }
 
 export async function getWorkspace(id: string): Promise<Workspace> {
-  const response = await fetch(`${API_BASE}/workspaces/${id}`);
+  const response = await apiFetch(`${API_BASE}/workspaces/${id}`);
   if (!response.ok) throw new Error('Failed to fetch workspace');
   return response.json();
 }
 
 export async function getArchivedWorkspaces(): Promise<Workspace[]> {
-  const response = await fetch(`${API_BASE}/workspaces/archived`);
+  const response = await apiFetch(`${API_BASE}/workspaces/archived`);
   if (!response.ok) throw new Error('无法加载已归档工作空间');
   return response.json();
 }
 
 export async function setWorkspaceArchive(workspaceId: string, archived: boolean): Promise<void> {
-  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/archive`, {
+  const response = await apiFetch(`${API_BASE}/workspaces/${workspaceId}/archive`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived }),
   });
   if (!response.ok) throw new Error('无法更新工作空间归档状态');
 }
 
 export async function createWorkspace(data: CreateWorkspaceRequest): Promise<Workspace> {
-  const response = await fetch(`${API_BASE}/workspaces`, {
+  const response = await apiFetch(`${API_BASE}/workspaces`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -530,39 +535,39 @@ export async function createWorkspace(data: CreateWorkspaceRequest): Promise<Wor
 
 // Sessions
 export async function getSessions(workspaceId: string, limit = 10): Promise<Session[]> {
-  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/sessions?limit=${limit}`);
+  const response = await apiFetch(`${API_BASE}/workspaces/${workspaceId}/sessions?limit=${limit}`);
   if (!response.ok) throw new Error('Failed to fetch sessions');
   return response.json();
 }
 
 export async function getRecentSessions(limit?: number): Promise<Session[]> {
   const params = limit ? `?limit=${limit}` : '';
-  const response = await fetch(`${API_BASE}/sessions/recent${params}`);
+  const response = await apiFetch(`${API_BASE}/sessions/recent${params}`);
   if (!response.ok) throw new Error('无法加载最近会话');
   return response.json();
 }
 
 export async function getArchivedSessions(): Promise<Session[]> {
-  const response = await fetch(`${API_BASE}/sessions/archived`);
+  const response = await apiFetch(`${API_BASE}/sessions/archived`);
   if (!response.ok) throw new Error('无法加载已归档会话');
   return response.json();
 }
 
 export async function setSessionArchive(workspaceId: string, sessionId: string, archived: boolean): Promise<void> {
-  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}/archive`, {
+  const response = await apiFetch(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}/archive`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived }),
   });
   if (!response.ok) throw new Error('无法更新会话归档状态');
 }
 
 export async function searchSessions(query: string): Promise<Session[]> {
-  const response = await fetch(`${API_BASE}/sessions/search?${new URLSearchParams({ q: query })}`);
+  const response = await apiFetch(`${API_BASE}/sessions/search?${new URLSearchParams({ q: query })}`);
   if (!response.ok) throw new Error('搜索会话失败');
   return response.json();
 }
 
 export async function renameSession(workspaceId: string, sessionId: string, title: string): Promise<Session> {
-  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}`, {
+  const response = await apiFetch(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title }),
@@ -572,7 +577,7 @@ export async function renameSession(workspaceId: string, sessionId: string, titl
 }
 
 export async function getSessionMessages(workspaceId: string, sessionId: string): Promise<Message[]> {
-  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}/messages`);
+  const response = await apiFetch(`${API_BASE}/workspaces/${workspaceId}/sessions/${sessionId}/messages`);
   if (!response.ok) throw new Error('Failed to load conversation');
   return response.json();
 }
@@ -587,7 +592,7 @@ export async function createRun(workspaceId: string, data: CreateRunRequest, tim
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      response = await fetch(`${API_BASE}/workspaces/${workspaceId}/runs`, {
+      response = await apiFetch(`${API_BASE}/workspaces/${workspaceId}/runs`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
@@ -673,13 +678,13 @@ export async function createRun(workspaceId: string, data: CreateRunRequest, tim
 }
 
 export async function getRun(workspaceId: string, runId: string): Promise<Run> {
-  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/runs/${runId}`);
+  const response = await apiFetch(`${API_BASE}/workspaces/${workspaceId}/runs/${runId}`);
   if (!response.ok) throw new Error('Failed to fetch run');
   return response.json();
 }
 
 export async function cancelRun(workspaceId: string, runId: string): Promise<void> {
-  const response = await fetch(`${API_BASE}/workspaces/${workspaceId}/runs/${runId}/cancel`, {
+  const response = await apiFetch(`${API_BASE}/workspaces/${workspaceId}/runs/${runId}/cancel`, {
     method: 'POST',
   });
   if (!response.ok) {
@@ -688,27 +693,9 @@ export async function cancelRun(workspaceId: string, runId: string): Promise<voi
   }
 }
 
-// SSE for streaming
-export function subscribeToRun(
-  workspaceId: string,
-  runId: string,
-  onMessage: (event: MessageEvent) => void,
-  onError?: (error: Event) => void
-): EventSource {
-  const eventSource = new EventSource(`${API_BASE}/workspaces/${workspaceId}/runs/${runId}/stream`);
-
-  eventSource.onmessage = onMessage;
-
-  if (onError) {
-    eventSource.onerror = onError;
-  }
-
-  return eventSource;
-}
-
 // Health check
 export async function healthCheck(): Promise<{ status: string; version: string }> {
-  const response = await fetch('/health');
+  const response = await apiFetch('/health');
   if (!response.ok) throw new Error('Health check failed');
   return response.json();
 }

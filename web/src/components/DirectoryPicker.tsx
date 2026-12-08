@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { X, ChevronLeft, RefreshCw, Folder, Home, HardDrive } from 'lucide-react';
+import { backendUrl } from '../services/connection';
 
 interface Location {
   name: string;
@@ -25,8 +26,6 @@ interface DirectoryPickerProps {
   confirmLabel?: string;
 }
 
-const API_BASE = '/api';
-
 export default function DirectoryPicker({
   initialPath,
   onSelect,
@@ -49,7 +48,7 @@ export default function DirectoryPicker({
 
     try {
       const response = await fetch(
-        `${API_BASE}/filesystem/directories?path=${encodeURIComponent(path)}`
+        backendUrl(`/api/filesystem/directories?path=${encodeURIComponent(path)}`)
       );
 
       if (!response.ok) {
@@ -79,7 +78,7 @@ export default function DirectoryPicker({
   useEffect(() => {
     const loadLocations = async () => {
       try {
-        const response = await fetch(`${API_BASE}/filesystem/locations`);
+        const response = await fetch(backendUrl('/api/filesystem/locations'));
         if (!response.ok) throw new Error('Failed to load locations');
         const data = await response.json();
         setLocations(data.locations);

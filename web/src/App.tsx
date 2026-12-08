@@ -8,6 +8,7 @@ import SearchDialog from './components/SearchDialog';
 import SettingsDialog from './components/SettingsDialog';
 import ObservabilityPage from './features/observability/ObservabilityPage';
 import { applyTheme, getInitialTheme, type Theme } from './theme';
+import { onBackendConnectionChange } from './services/connection';
 
 const queryClient = new QueryClient();
 
@@ -55,6 +56,17 @@ function AppContent() {
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
+
+  useEffect(() => onBackendConnectionChange(() => {
+    setCurrentWorkspace(null);
+    setCurrentSession(null);
+    clearMessages();
+    queryClient.clear();
+    setArchiveMode(false);
+    setMenuOpen(false);
+    setObservabilityOpen(false);
+    setError(null);
+  }), [clearMessages, setCurrentSession, setCurrentWorkspace, setError]);
 
   const copyConversation = async () => {
     setCopyStatus(null);
