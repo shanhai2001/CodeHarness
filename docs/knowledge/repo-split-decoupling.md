@@ -19,11 +19,13 @@
 - 后端使用 `CODEHARNESS_API_CORS_ORIGINS` 配置精确来源，拒绝通配符、凭据、路径和查询参数；默认只监听 loopback。
 - 后端导出 OpenAPI 快照，前端测试验证核心 REST/SSE 路径。
 - 独立发布前通过 `git subtree split` 保留前端历史，再在后端移除 `web/`。
+- 干净环境安装必须声明 `sqlalchemy[asyncio]`；仅安装 `sqlalchemy` 会在异步 API 启动时因缺少 `greenlet` 失败。
 
 ## 验证
 
 - 前端连接配置、OpenAPI 快照和 RequestRecovery 共 14 项 Vitest 通过。
 - 后端 CORS、启动命令和 API/Agent 回归 74 项通过。
+- 全新克隆干净安装后，后端 API `/health` 和 CORS 预检通过；前端 `npm ci`、测试、类型检查、Lint、构建和开发服务器启动通过。
 - 修改后端地址不需要重新构建前端。
 
 ## 边界

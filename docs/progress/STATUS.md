@@ -9,10 +9,14 @@
 - 已完成：顶层 `CodeHarness-One` 文档已准备；过期阶段报告已归档到后端 `docs/archive/`。
 - 已完成：仓库已移动到 `CodeHarness-One/CodeHarness`，已通过 `git subtree split` 提取前端历史并创建 `CodeHarness-Web`，后端已移除 `web/`。
 - 验证：后端定向 74 passed；全量 `558 collected, 553 passed, 2 skipped, 3 failed`。失败为既有环境问题：2 项 `tiktoken` 估算差异，1 项受限沙箱禁止执行 `ps`。
-- 验证：前端 Vitest 14 passed，`type-check`、`lint`、`build` 通过；OpenAPI 快照已生成且前后端副本一致。
+- 验证：两个仓库分别全新克隆；后端干净虚拟环境安装、`pip check`、`codeharness --version`、`codeharness-api` 启动、`/health`、CORS 预检和 OpenAPI 导出通过。
+- 验证：独立后端全量测试同为 `553 passed, 2 skipped, 3 failed`；前端 `npm ci`、Vitest 14 passed、`type-check`、`lint`、`build`、Vite 开发服务器启动通过。
+- 已修正：干净安装发现 `greenlet` 缺失，依赖改为 `sqlalchemy[asyncio]`；该问题在原有全局环境中被掩盖。
+- 验证：OpenAPI 快照已生成，前后端副本 SHA-256 一致。
 - 已修正：CORS 拒绝通配符、凭据、路径和查询参数；CLI `--version` 改为读取包版本，避免与 API 版本漂移。
 - 待确认：GitHub 最终地址/可见性、是否推送、远程部署安全和 Benchmark/RSI 集成。
-- 下一步：在两个全新克隆目录做最终独立验收，再由用户确认 GitHub 建仓与推送。
+- 前端仓库 `docs/contract-sync` 分支已修正跨仓库契约同步说明，尚未合并到 `main`。
+- 下一步：用户确认是否合并前端文档分支，再决定 GitHub 建仓、可见性、许可证展示和推送。
 
 ## Planner DAG 任务规划（2026-12-08）
 - 工作包：按 `docs/v3/planner_design.md` 完成 P0：数据模型、DAG 校验、派生状态、`update_plan`、持久化、上下文恢复、事件、Web/CLI 任务列表。
