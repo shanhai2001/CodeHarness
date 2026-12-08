@@ -59,6 +59,11 @@ dependencies = [
     "mlflow[genai]==3.18.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/shanhai2001/CodeHarness"
+Repository = "https://github.com/shanhai2001/CodeHarness"
+Frontend = "https://github.com/shanhai2001/CodeHarness-Web"
+
 [project.optional-dependencies]
 api = [
     "fastapi>=0.115.0",

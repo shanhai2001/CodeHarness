@@ -2,7 +2,7 @@
 
 CodeHarness 是本地优先的 AI Coding Agent 后端，提供 Agent Runtime、工具执行、工作空间、会话、Planner、Memory、Skills、MCP、模型供应商、可观测性、CLI、REST API 和 SSE。
 
-Web 客户端是独立项目 CodeHarness-Web，当前推荐使用 Web `0.5.x` 连接本后端 `0.4.x`。
+Web 客户端是独立项目 [CodeHarness-Web](https://github.com/shanhai2001/CodeHarness-Web)，当前推荐使用 Web `0.5.x` 连接本后端 `0.4.x`。
 
 ## 核心能力
 
@@ -178,6 +178,11 @@ tests/
 ## 贡献
 
 参考 `CONTRIBUTING.md` 和 `AGENTS.md`。禁止直接在 `main` 开发；提交前运行相关测试并报告真实结果。
+
+## 仓库
+
+- 后端：https://github.com/shanhai2001/CodeHarness
+- 前端：https://github.com/shanhai2001/CodeHarness-Web
 
 ## 许可证
 
