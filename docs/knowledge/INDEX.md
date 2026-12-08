@@ -25,6 +25,10 @@
 
 - [Skills 运行时信任与资源访问](skills-runtime-resource-access.md) - 全局 ID 稳定性、`skill://` 资源提示与只读工具授权
 
+## 子 Agent
+
+- [子 Agent Worktree、审批与异步 Shell 清理](subagent-worktree-runtime.md) - 进程组强杀、保守清理、父图审批桥接与测试替身兼容
+
 ## 可观测性
 
 - [MLflow 本地可观测性与中文监控 UI](mlflow-observability.md) - 公共查询层、摘要 tags、同端口挂载、属性白名单和进程清理

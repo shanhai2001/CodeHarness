@@ -16,6 +16,13 @@ from codeharness.agent.provider_service import (
 )
 from codeharness.agent.service_v2 import AgentServiceV2
 from codeharness.agent.tool_executor import ToolExecutor
+from codeharness.collaboration.manager import (
+    IsolationMode,
+    ParentRunContext,
+    SubagentManager,
+)
+from codeharness.collaboration.runtime import build_subagent_manager
+from codeharness.collaboration.tools import register_subagent_tools
 from codeharness.context.extraction import MemoryExtractionWorker
 from codeharness.context.mem0_adapter import close_mem0_adapters
 from codeharness.context.memory import MemoryService
@@ -43,6 +50,7 @@ from codeharness.infrastructure.repositories import (
     ProviderRepository,
     RunRepository,
     SessionRepository,
+    SubagentSettingsRepository,
     WorkspaceRepository,
 )
 from codeharness.infrastructure.repositories.agent_run import AgentRunRepository
@@ -110,6 +118,7 @@ class CliRuntime:
     agent_run_repo: AgentRunRepository
     service: AgentServiceV2
     event_bus: EventBus
+    subagent_manager: SubagentManager | None = None
 
     async def create_run(
         self,
@@ -173,6 +182,16 @@ class CliRuntime:
             ),
         )
         await self.db_session.commit()
+        if self.subagent_manager is not None:
+            await self.subagent_manager.reset(
+                ParentRunContext(
+                    run_id=run.id,
+                    session_id=conversation.id,
+                    workspace_id=self.workspace.id,
+                    workspace_path=Path(self.workspace.root_path),
+                    permission_mode=self.workspace.permission_mode,
+                )
+            )
         return run
 
 
@@ -265,6 +284,7 @@ async def open_cli_runtime(
     memory_task: asyncio.Task | None = None
     try:
         async with database.get_session() as db_session:
+            parent_session_id = ""
             if run_id:
                 run_repo = RunRepository(db_session)
                 run = await run_repo.get(run_id)
@@ -290,6 +310,7 @@ async def open_cli_runtime(
                     data_dir,
                     provider_config_id or model_ref,
                 )
+                parent_session_id = conversation.id
             else:
                 workspace = await _ensure_workspace(db_session, workspace_path, permission_mode)
                 selected = await _resolve_model(db_session, data_dir, model_ref)
@@ -349,6 +370,44 @@ async def open_cli_runtime(
                 allow_shell=allow_shell,
             )
             event_bus = EventBus()
+            subagent_config = CodeHarnessConfig().subagents
+            subagent_manager = None
+            if await SubagentSettingsRepository(db_session).effective_enabled(
+                subagent_config.enabled
+            ):
+                parent = ParentRunContext(
+                    run_id=run_id or "",
+                    session_id=parent_session_id,
+                    workspace_id=workspace.id,
+                    workspace_path=workspace_path,
+                    permission_mode=workspace.permission_mode,
+                )
+
+                async def extra_tools(spec, child_workspace):
+                    if (
+                        mcp_manager is None
+                        or spec.isolation is IsolationMode.WORKTREE
+                    ):
+                        return ()
+                    discovered = ToolRegistry()
+                    await mcp_manager.register_tools(discovered)
+                    return [
+                        discovered.get(name)
+                        for name in discovered.tool_names()
+                    ]
+
+                subagent_manager = build_subagent_manager(
+                    parent=parent,
+                    database=database,
+                    model_provider=model_provider,
+                    data_dir=data_dir,
+                    event_bus=event_bus,
+                    config=subagent_config,
+                    allow_shell=allow_shell,
+                    context_window=context_window_for_model(selected.model),
+                    extra_tools_factory=extra_tools,
+                )
+                register_subagent_tools(registry, subagent_manager)
             session_repo = SessionRepository(db_session)
             run_repo = RunRepository(db_session)
             try:
@@ -373,6 +432,7 @@ async def open_cli_runtime(
                 hook_registry=hook_registry,
                 mcp_manager=mcp_manager,
                 skill_service=skill_service,
+                subagent_manager=subagent_manager,
             )
             memory_worker = MemoryExtractionWorker(
                 session_factory=database.session_factory,
@@ -389,8 +449,11 @@ async def open_cli_runtime(
                 agent_run_repo=AgentRunRepository(db_session),
                 service=service,
                 event_bus=event_bus,
+                subagent_manager=subagent_manager,
             )
     finally:
+        if "subagent_manager" in locals() and subagent_manager is not None:
+            await subagent_manager.close()
         if memory_worker is not None:
             memory_worker.stop()
         if memory_task is not None:

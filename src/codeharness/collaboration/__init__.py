@@ -1,7 +1,73 @@
 """Multi-agent collaboration system."""
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Coroutine
+from typing import Any
+
+from codeharness.collaboration.manager import (
+    AgentPolicy,
+    IsolationMode,
+    ParentRunContext,
+    SubagentClosedError,
+    SubagentError,
+    SubagentLimitError,
+    SubagentManager,
+    SubagentRecord,
+    SubagentResult,
+    SubagentRunner,
+    SubagentSpec,
+    SubagentType,
+    UnknownSubagentError,
+    agent_policy,
+)
+from codeharness.collaboration.runner import (
+    PersistedSubagentRunner,
+    SubagentServiceFactory,
+    child_task_prompt,
+    create_child_tool_registry,
+)
+from codeharness.collaboration.runtime import build_subagent_manager
+from codeharness.collaboration.tools import (
+    CancelAgentTool,
+    SpawnAgentTool,
+    WaitAgentTool,
+    register_subagent_tools,
+)
+
+__all__ = [
+    "AgentConfig",
+    "AgentPolicy",
+    "AgentRole",
+    "CollaborationOrchestrator",
+    "CollaborationPlan",
+    "CollaborationStrategy",
+    "CancelAgentTool",
+    "IsolationMode",
+    "ParentRunContext",
+    "PersistedSubagentRunner",
+    "ResultAggregator",
+    "SubTask",
+    "SubagentClosedError",
+    "SubagentError",
+    "SubagentLimitError",
+    "SubagentManager",
+    "SubagentRecord",
+    "SubagentResult",
+    "SubagentRunner",
+    "SubagentServiceFactory",
+    "SubagentSpec",
+    "SubagentType",
+    "SpawnAgentTool",
+    "TaskPlanner",
+    "UnknownSubagentError",
+    "WaitAgentTool",
+    "agent_policy",
+    "build_subagent_manager",
+    "child_task_prompt",
+    "collaborate",
+    "create_child_tool_registry",
+    "register_subagent_tools",
+]
 
 
 class AgentRole(Enum):

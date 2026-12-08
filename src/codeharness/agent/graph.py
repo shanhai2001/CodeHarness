@@ -1,5 +1,8 @@
 """LangGraph StateGraph builder for agent execution."""
+from collections.abc import Awaitable, Callable
 from functools import partial
+from pathlib import Path
+from typing import Any
 
 from langgraph.graph import StateGraph
 
@@ -11,6 +14,7 @@ from codeharness.agent.tool_executor import ToolExecutor
 from codeharness.context.manager import ContextManager
 from codeharness.context.offloading import ToolResultStore
 from codeharness.hooks import HookRegistry
+from codeharness.infrastructure.models import PermissionMode
 from codeharness.skills.service import SkillService
 from codeharness.workspace.tools import ToolRegistry
 
@@ -30,6 +34,9 @@ class AgentGraphBuilder:
         tool_result_store: ToolResultStore | None = None,
         context_manager: ContextManager | None = None,
         skill_service: SkillService | None = None,
+        approval_handler: Callable[[dict, dict], Awaitable[object]] | None = None,
+        workspace_path: Path | None = None,
+        subagent_manager: Any | None = None,
     ) -> None:
         """
         Initialize graph builder.
@@ -50,6 +57,9 @@ class AgentGraphBuilder:
         self.tool_result_store = tool_result_store
         self.context_manager = context_manager
         self.skill_service = skill_service
+        self.approval_handler = approval_handler
+        self.workspace_path = workspace_path
+        self.subagent_manager = subagent_manager
 
     def build(self, checkpoint_path: str | None = None, checkpointer=None):
         """
@@ -75,7 +85,11 @@ class AgentGraphBuilder:
             hook_registry=self.hook_registry,
             context_manager=self.context_manager,
             skill_service=self.skill_service,
-            permission_mode=self.tool_executor.permission_mode,
+            permission_mode=getattr(
+                self.tool_executor,
+                "permission_mode",
+                PermissionMode.READ_ONLY,
+            ),
         )
 
         tool_fn = partial(
@@ -84,6 +98,9 @@ class AgentGraphBuilder:
             event_bus=self.event_bus,
             hook_registry=self.hook_registry,
             tool_result_store=self.tool_result_store,
+            approval_handler=self.approval_handler,
+            workspace_path=self.workspace_path,
+            subagent_manager=self.subagent_manager,
         )
 
         # Add nodes

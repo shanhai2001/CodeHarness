@@ -177,6 +177,26 @@ class AgentConfig(BaseSettings):
     enable_streaming: bool = Field(default=True, description="Enable streaming model responses")
 
 
+class SubagentConfig(BaseModel):
+    """Subagent scheduling limits and feature gate."""
+
+    enabled: bool = Field(default=False, description="Expose subagent scheduling tools")
+    max_concurrent: int = Field(default=4, ge=1, le=32)
+    max_total: int = Field(default=8, ge=1, le=100)
+    timeout_seconds: int = Field(default=300, ge=1, le=3600)
+    result_limit: int = Field(default=20_000, ge=1000, le=200_000)
+    managed_worktree_root: Path | None = Field(
+        default=None,
+        description="Optional root for generated worktrees",
+    )
+
+    @model_validator(mode="after")
+    def total_not_below_concurrency(self):
+        if self.max_total < self.max_concurrent:
+            raise ValueError("max_total must be at least max_concurrent")
+        return self
+
+
 class LoggingConfig(BaseSettings):
     """Logging configuration."""
 
@@ -242,6 +262,7 @@ class CodeHarnessConfig(BaseSettings):
     workspace: WorkspaceConfig = Field(default_factory=WorkspaceConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
+    subagents: SubagentConfig = Field(default_factory=SubagentConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
 

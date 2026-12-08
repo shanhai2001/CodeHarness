@@ -23,6 +23,12 @@ class EventType(str, Enum):
     INTERACTION_REQUESTED = "interaction.requested"
     INTERACTION_ANSWERED = "interaction.answered"
 
+    SUBAGENT_STARTED = "subagent.started"
+    SUBAGENT_COMPLETED = "subagent.completed"
+    SUBAGENT_FAILED = "subagent.failed"
+    SUBAGENT_APPROVAL_REQUESTED = "subagent.approval.requested"
+    SUBAGENT_APPROVAL_ANSWERED = "subagent.approval.answered"
+
 
 @dataclass
 class Event:

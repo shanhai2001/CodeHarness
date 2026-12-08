@@ -34,6 +34,7 @@ import type {
   SkillImportResult,
   SkillInvocationPolicy,
   SkillListResponse,
+  SubagentSettings,
 } from '../types';
 
 const API_BASE = '/api';
@@ -222,6 +223,18 @@ export function recoverAgentRun(workspaceId: string, runId: string) {
 
 export function getProviderSettings() {
   return agentRequest<ProviderSettings>(`${API_BASE}/settings/providers`);
+}
+
+export function getSubagentSettings() {
+  return agentRequest<SubagentSettings>(`${API_BASE}/settings/subagents`);
+}
+
+export function updateSubagentSettings(enabled: boolean) {
+  return agentRequest<SubagentSettings>(`${API_BASE}/settings/subagents`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
 }
 
 function mcpQuery(workspaceId?: string) {

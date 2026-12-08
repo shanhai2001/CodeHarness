@@ -1,5 +1,4 @@
 """Tests for configuration management."""
-import os
 from pathlib import Path
 
 import pytest
@@ -9,8 +8,9 @@ from codeharness.infrastructure.config import (
     CodeHarnessConfig,
     DatabaseConfig,
     LoggingConfig,
-    ModelConfig,
     ModelChoice,
+    ModelConfig,
+    SubagentConfig,
     WorkspaceConfig,
 )
 
@@ -103,6 +103,22 @@ def test_agent_config_validates_ranges():
 
     with pytest.raises(ValueError):
         AgentConfig(max_iterations=300)
+
+
+def test_subagent_config_defaults_and_validation(monkeypatch):
+    config = SubagentConfig()
+    assert config.enabled is False
+    assert config.max_concurrent == 4
+    assert config.max_total == 8
+    assert config.timeout_seconds == 300
+    with pytest.raises(ValueError, match="max_total"):
+        SubagentConfig(max_concurrent=3, max_total=2)
+
+    monkeypatch.setenv("CODEHARNESS_SUBAGENTS__ENABLED", "true")
+    monkeypatch.setenv("CODEHARNESS_SUBAGENTS__MAX_TOTAL", "12")
+    loaded = CodeHarnessConfig()
+    assert loaded.subagents.enabled is True
+    assert loaded.subagents.max_total == 12
 
 
 def test_logging_config_defaults():

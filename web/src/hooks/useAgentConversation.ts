@@ -35,6 +35,40 @@ function current(workspaceId: string, sessionId: string | null) {
   return (state.currentWorkspace?.id || '-') === workspaceId && (state.currentSession?.id || null) === sessionId;
 }
 
+function subagentDetails(data: {
+  status?: string;
+  isolation?: string;
+  changed_files?: string[];
+  worktree_path?: string;
+  branch?: string;
+  worktree_cleaned?: boolean;
+  warnings?: string[];
+  task?: string;
+  result?: string;
+  error?: string;
+  duration_ms?: number;
+}) {
+  const details = [data.status || ''];
+  if (data.task) details.push(`任务：${data.task.slice(0, 300)}`);
+  if (typeof data.duration_ms === 'number') {
+    details.push(`耗时：${(data.duration_ms / 1000).toFixed(1)} 秒`);
+  }
+  if (data.result) details.push(`结果：${data.result.slice(0, 500)}`);
+  if (data.error) details.push(`错误：${data.error.slice(0, 500)}`);
+  if (data.isolation) details.push(`隔离：${data.isolation}`);
+  const changed = data.changed_files || [];
+  if (changed.length) {
+    const preview = changed.slice(0, 5).join(', ');
+    details.push(`变更文件：${preview}${changed.length > 5 ? ` 等 ${changed.length} 个` : ''}`);
+  }
+  if (data.worktree_path && !data.worktree_cleaned) {
+    details.push(`保留目录：${data.worktree_path}`);
+  }
+  if (data.branch) details.push(`分支：${data.branch}`);
+  if (data.warnings?.length) details.push(`警告：${data.warnings.join('；')}`);
+  return details.filter(Boolean).join('\n');
+}
+
 export function useAgentConversation(workspaceId: string, sessionId: string | null) {
   const queryClient = useQueryClient();
   const setIsLoading = useAppStore((s) => s.setIsLoading);
@@ -190,10 +224,77 @@ export function useAgentConversation(workspaceId: string, sessionId: string | nu
           const item = JSON.parse(event.data) as {
             sequence?: number;
             type: string;
-            data: { text?: string; tool?: string; tool_calls?: number };
+            data: {
+              text?: string;
+              tool?: string;
+              tool_calls?: number;
+              parent_run_id?: string;
+              agent_id?: string;
+              agent_type?: string;
+              isolation?: string;
+              status?: string;
+              changed_files?: string[];
+              warnings?: string[];
+              worktree_path?: string;
+              branch?: string;
+              base_commit?: string;
+              question?: { question?: string };
+              worktree_cleaned?: boolean;
+              task?: string;
+              result?: string;
+              error?: string;
+              duration_ms?: number;
+            };
           };
           if (item.sequence && item.sequence <= cursor.current) return;
           if (item.sequence) cursor.current = item.sequence;
+          if (item.type === 'subagent.started' && item.data.agent_id) {
+            const id = `subagent-${item.data.agent_id}`;
+            setProcessSteps((steps) => (
+              steps.some((step) => step.id === id)
+                ? steps
+                : [...steps, {
+                  id,
+                  kind: 'tool',
+                  content: item.data.task ? `任务：${item.data.task.slice(0, 300)}` : null,
+                  tool: `子 Agent · ${item.data.agent_type || 'worker'}${
+                    item.data.isolation ? ` · ${item.data.isolation}` : ''
+                  }`,
+                  status: 'running',
+                }]
+            ));
+          }
+          if (
+            (item.type === 'subagent.completed' || item.type === 'subagent.failed')
+            && item.data.agent_id
+          ) {
+            const id = `subagent-${item.data.agent_id}`;
+            const cancelled = item.data.status === 'CANCELLED';
+            const failed = item.type === 'subagent.failed' && !cancelled;
+            setProcessSteps((steps) => steps.map((step) => (
+              step.id === id
+                ? {
+                  ...step,
+                  status: cancelled ? 'cancelled' : failed ? 'failed' : 'completed',
+                  content: subagentDetails(item.data),
+                }
+                : step
+            )));
+          }
+          if (
+            item.type === 'subagent.approval.requested'
+            && item.data.agent_id
+          ) {
+            const id = `subagent-${item.data.agent_id}`;
+            setProcessSteps((steps) => steps.map((step) => (
+              step.id === id
+                ? { ...step, content: '等待审批' }
+                : step
+            )));
+          }
+          // Child model/tool events are persisted for inspection, but the parent
+          // timeline shows the scheduling tool and subagent lifecycle only.
+          if (item.data.agent_id) return;
           if (item.type === 'model.started') {
             commitStreamToProcess(`model-${item.sequence || Date.now()}`);
             setProcessSteps((steps) => steps.map((step) => (

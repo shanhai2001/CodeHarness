@@ -64,6 +64,34 @@ def _render_events(runtime) -> None:
             console.print(f"[red]Tool failed:[/red] {tool}: {error}")
         elif event.type == EventType.RUN_FAILED:
             console.print(f"[red]Run failed:[/red] {event.data.get('error', 'unknown error')}")
+        elif event.type == EventType.SUBAGENT_STARTED:
+            task = event.data.get("task") or ""
+            console.print(
+                f"[magenta]Subagent:[/magenta] {event.data.get('agent_type', 'agent')} "
+                f"{event.data.get('agent_id', '')} started "
+                f"({event.data.get('isolation', 'shared')})"
+                + (f" task: {task[:160]}" if task else "")
+            )
+        elif event.type in {
+            EventType.SUBAGENT_COMPLETED,
+            EventType.SUBAGENT_FAILED,
+        }:
+            status = event.data.get("status", event.type.value)
+            changed = event.data.get("changed_files") or []
+            duration = event.data.get("duration_ms")
+            duration_text = (
+                f"; {duration / 1000:.1f}s" if isinstance(duration, int) else ""
+            )
+            result = event.data.get("result") or event.data.get("error")
+            result_text = f"; {str(result)[:240]}" if result else ""
+            console.print(
+                f"[magenta]Subagent:[/magenta] {event.data.get('agent_id', '')} "
+                f"{status}{duration_text}; changed files: {len(changed)}{result_text}"
+            )
+        elif event.type == EventType.SUBAGENT_APPROVAL_REQUESTED:
+            console.print(
+                f"[yellow]Subagent approval:[/yellow] {event.data.get('agent_id', '')}"
+            )
 
     for event_type in EventType:
         runtime.event_bus.subscribe(event_type, render)

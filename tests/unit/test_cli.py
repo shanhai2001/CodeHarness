@@ -1,9 +1,12 @@
 """CLI smoke tests."""
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from click.testing import CliRunner
 
-from codeharness.cli.main import cli
+from codeharness.agent.events import Event, EventBus, EventType
+from codeharness.cli.main import _render_events, cli
 
 
 def test_cli_version():
@@ -54,3 +57,43 @@ def test_cli_rejects_shell_without_trusted_mode(tmp_path: Path):
     )
     assert result.exit_code == 1
     assert "--allow-shell requires --permission-mode trusted" in result.output
+
+
+def test_cli_subagent_lifecycle_shows_task_duration_and_result(monkeypatch):
+    output = []
+    monkeypatch.setattr(
+        "codeharness.cli.main.console.print",
+        lambda message, **kwargs: output.append(str(message)),
+    )
+    bus = EventBus()
+    _render_events(SimpleNamespace(event_bus=bus))
+    bus.publish(
+        Event(
+            type=EventType.SUBAGENT_STARTED,
+            timestamp=datetime.utcnow(),
+            data={
+                "agent_id": "child-1",
+                "agent_type": "explorer",
+                "isolation": "shared",
+                "task": "inspect API",
+            },
+        )
+    )
+    bus.publish(
+        Event(
+            type=EventType.SUBAGENT_COMPLETED,
+            timestamp=datetime.utcnow(),
+            data={
+                "agent_id": "child-1",
+                "status": "COMPLETED",
+                "duration_ms": 2500,
+                "changed_files": [],
+                "result": "found the handler",
+            },
+        )
+    )
+
+    text = "\n".join(output)
+    assert "task: inspect API" in text
+    assert "2.5s" in text
+    assert "found the handler" in text

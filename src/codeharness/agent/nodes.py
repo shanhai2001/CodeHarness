@@ -2,8 +2,11 @@
 import inspect
 import json
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 from langchain_core.messages import HumanMessage
 from langgraph.types import interrupt
@@ -457,6 +460,9 @@ async def tool_node(
     event_bus: EventBus,
     hook_registry: HookRegistry | None = None,
     tool_result_store: ToolResultStore | None = None,
+    approval_handler: Callable[[dict, dict], Awaitable[object]] | None = None,
+    workspace_path: Path | None = None,
+    subagent_manager: Any | None = None,
 ) -> dict:
     """
     Execute pending tool calls.
@@ -523,6 +529,20 @@ async def tool_node(
                 )
             ],
         }
+        if workspace_path is not None:
+            context["workspace_path"] = str(workspace_path)
+
+        request_context = context
+
+        async def request_user(
+            question: dict,
+            _request_context: dict = request_context,
+        ) -> object:
+            if approval_handler is not None:
+                return await approval_handler(question, _request_context)
+            return interrupt(question)
+
+        context["request_user_approval"] = request_user
         decision = tool_executor.authorize(tool_call, state["workspace_id"])
         if inspect.isawaitable(decision):
             decision = await decision
@@ -533,13 +553,14 @@ async def tool_node(
                 if requested_command
                 else f"{tool_call.name} {json.dumps(tool_call.arguments, ensure_ascii=False)}"
             )
-            approval = interrupt(
+            approval = await request_user(
                 {
                     "tool_call_id": tool_call.id,
                     "kind": "approval",
                     "question": f"是否批准执行以下操作？\n\n{detail}",
                     "options": ["批准", "拒绝"],
                     "reason": decision.reason,
+                    "operation": detail,
                 }
             )
             approved = approval is True or (
@@ -565,13 +586,25 @@ async def tool_node(
             except (ValueError, TypeError):
                 question = None
             if question is not None:
-                context["user_answer"] = interrupt({"tool_call_id": tool_call.id, **question})
+                context["user_answer"] = await request_user(
+                    {"tool_call_id": tool_call.id, **question}
+                )
             result = await tool_executor.execute(
                 tool_call,
                 workspace_id=state["workspace_id"],
                 context=context,
             )
         else:
+            if (
+                tool_call.name == "wait_agent"
+                and subagent_manager is not None
+                and callable(context.get("request_user_approval"))
+            ):
+                await _resolve_wait_agent_approvals(
+                    subagent_manager,
+                    tool_call,
+                    context["request_user_approval"],
+                )
             result = await tool_executor.execute(
                 tool_call,
                 workspace_id=state["workspace_id"],
@@ -687,6 +720,43 @@ async def tool_node(
         "activated_skills": activated_skills,
         "pending_tool_calls": state["pending_tool_calls"][1:],
     }
+
+
+async def _resolve_wait_agent_approvals(
+    manager: Any,
+    tool_call: ToolCall,
+    request_user: Callable[[dict], Awaitable[object]],
+) -> None:
+    agent_ids = tool_call.arguments.get("agent_ids")
+    if not isinstance(agent_ids, list) or not agent_ids or not all(
+        isinstance(item, str) for item in agent_ids
+    ):
+        return
+    timeout_ms = tool_call.arguments.get("timeout_ms", 60_000)
+    if not isinstance(timeout_ms, int) or timeout_ms < 1:
+        return
+    deadline = time.monotonic() + timeout_ms / 1000
+    while True:
+        remaining = max(1, round((deadline - time.monotonic()) * 1000))
+        state = await manager.wait(
+            agent_ids,
+            remaining,
+            stop_on_approval=True,
+        )
+        pending = state.get("pending_approvals", [])
+        if not pending:
+            break
+        for approval in pending:
+            answer = await request_user(approval["question"])
+            manager.resolve_approval(
+                approval["agent_id"],
+                approval["approval_id"],
+                answer,
+            )
+        if time.monotonic() >= deadline:
+            break
+    if time.monotonic() >= deadline:
+        tool_call.arguments["timeout_ms"] = 1
 
 
 def should_continue(state: AgentState) -> str:

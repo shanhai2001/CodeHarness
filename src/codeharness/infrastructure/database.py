@@ -50,6 +50,37 @@ class Database:
                         if name not in existing:
                             db.execute(f"ALTER TABLE agent_runs ADD COLUMN {name} {column_type}")
                     db.commit()
+                run_columns = db.execute("PRAGMA table_info(runs)").fetchall()
+                if run_columns:
+                    existing = {column[1] for column in run_columns}
+                    if "parent_run_id" not in existing:
+                        db.execute("ALTER TABLE runs ADD COLUMN parent_run_id VARCHAR")
+                    if "agent_type" not in existing:
+                        db.execute(
+                            "ALTER TABLE runs ADD COLUMN agent_type VARCHAR "
+                            "NOT NULL DEFAULT 'main'"
+                        )
+                    run_additions = {
+                        "isolation": "VARCHAR",
+                        "worktree_path": "TEXT",
+                        "worktree_branch": "VARCHAR",
+                        "worktree_base_commit": "VARCHAR",
+                        "worktree_changed_files": "TEXT NOT NULL DEFAULT '[]'",
+                        "worktree_cleaned": (
+                            "BOOLEAN NOT NULL DEFAULT 0"
+                        ),
+                        "worktree_warnings": "TEXT NOT NULL DEFAULT '[]'",
+                    }
+                    for name, column_type in run_additions.items():
+                        if name not in existing:
+                            db.execute(
+                                f"ALTER TABLE runs ADD COLUMN {name} {column_type}"
+                            )
+                    db.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_runs_parent "
+                        "ON runs(parent_run_id, created_at)"
+                    )
+                    db.commit()
                 columns = db.execute("PRAGMA table_info(sessions)").fetchall()
                 if any(c[1] == "workspace_id" and c[3] for c in columns):
                     db.execute("PRAGMA foreign_keys=OFF")

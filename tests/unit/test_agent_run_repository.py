@@ -63,3 +63,47 @@ async def test_existing_agent_runs_gain_answer_identity_column(tmp_path):
             "omit_temperature",
         } <= columns
         assert connection.execute("SELECT permission_mode FROM agent_runs WHERE run_id='old'").fetchone()[0] == "read-only"
+
+
+@pytest.mark.asyncio
+async def test_existing_runs_gain_parent_metadata_columns(tmp_path):
+    path = tmp_path / "old-runs.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE runs (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                user_message TEXT,
+                result TEXT,
+                error TEXT,
+                usage_total_tokens INTEGER,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO runs VALUES "
+            "('old', 'session', 'COMPLETED', 'task', 'done', NULL, NULL, "
+            "'2026-01-01', '2026-01-01')"
+        )
+    db = Database(path)
+    await db.initialize()
+    await db.close()
+    with sqlite3.connect(path) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(runs)")}
+        assert {
+            "parent_run_id",
+            "agent_type",
+            "isolation",
+            "worktree_path",
+            "worktree_changed_files",
+            "worktree_cleaned",
+            "worktree_warnings",
+        } <= columns
+        row = connection.execute(
+            "SELECT parent_run_id, agent_type FROM runs WHERE id='old'"
+        ).fetchone()
+        assert row == (None, "main")

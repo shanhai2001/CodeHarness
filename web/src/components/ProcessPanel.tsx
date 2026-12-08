@@ -89,13 +89,20 @@ export default function ProcessPanel({ steps, streaming = false }: ProcessPanelP
                       </div>
                     </>
                   ) : (
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="font-medium text-[#555]">{step.tool || '工具'}</span>
-                      <span className="inline-flex items-center gap-1 text-[#8f8f8f]">
-                        <StatusIcon step={step} />
-                        {statusLabel(step)}
-                      </span>
-                    </div>
+                    <>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="font-medium text-[#555]">{step.tool || '工具'}</span>
+                        <span className="inline-flex items-center gap-1 text-[#8f8f8f]">
+                          <StatusIcon step={step} />
+                          {statusLabel(step)}
+                        </span>
+                      </div>
+                      {step.content && (
+                        <div className="mt-0.5 whitespace-pre-wrap break-words text-[11px] text-[#8f8f8f]">
+                          {step.content}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </li>
