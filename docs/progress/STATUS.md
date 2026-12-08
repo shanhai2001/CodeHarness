@@ -7,11 +7,12 @@
 - 已完成：后端新增 `codeharness-api`、`CODEHARNESS_API_*` 配置和精确 CORS 白名单；默认仅监听 loopback。
 - 已完成：前端补齐 Vitest、测试脚本、连接测试、OpenAPI 快照测试、README、AGENTS、LICENSE 和 CI。
 - 已完成：顶层 `CodeHarness-One` 文档已准备；过期阶段报告已归档到后端 `docs/archive/`。
-- 待执行：移动仓库到 `CodeHarness-One/CodeHarness`，使用 `git subtree split` 拆出 `CodeHarness-Web`，再从后端移除 `web/`。
-- 验证：后端定向 74 passed；前端 Vitest 14 passed；OpenAPI 快照已生成且前后端副本一致。
+- 已完成：仓库已移动到 `CodeHarness-One/CodeHarness`，已通过 `git subtree split` 提取前端历史并创建 `CodeHarness-Web`，后端已移除 `web/`。
+- 验证：后端定向 74 passed；全量 `558 collected, 553 passed, 2 skipped, 3 failed`。失败为既有环境问题：2 项 `tiktoken` 估算差异，1 项受限沙箱禁止执行 `ps`。
+- 验证：前端 Vitest 14 passed，`type-check`、`lint`、`build` 通过；OpenAPI 快照已生成且前后端副本一致。
 - 已修正：CORS 拒绝通配符、凭据、路径和查询参数；CLI `--version` 改为读取包版本，避免与 API 版本漂移。
 - 待确认：GitHub 最终地址/可见性、是否推送、远程部署安全和 Benchmark/RSI 集成。
-- 下一步：在两个全新克隆目录做最终验收，再由用户确认 GitHub 建仓与推送。
+- 下一步：在两个全新克隆目录做最终独立验收，再由用户确认 GitHub 建仓与推送。
 
 ## Planner DAG 任务规划（2026-12-08）
 - 工作包：按 `docs/v3/planner_design.md` 完成 P0：数据模型、DAG 校验、派生状态、`update_plan`、持久化、上下文恢复、事件、Web/CLI 任务列表。
