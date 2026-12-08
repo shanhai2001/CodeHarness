@@ -217,9 +217,9 @@ export default function McpSettingsPanel({ workspaceId }: { workspaceId?: string
         command: form.type === 'stdio' ? form.command.trim() : null,
         args: form.type === 'stdio' ? parseArgs(form.argsText) : [],
         cwd: form.type === 'stdio' ? form.cwd.trim() || null : null,
-        url: form.type === 'http' ? form.url.trim() : null,
+        url: form.type === 'stdio' ? null : form.url.trim(),
         env: form.type === 'stdio' ? parseStringMap(form.envText, '环境变量') : {},
-        headers: form.type === 'http' ? parseStringMap(form.headersText, '请求头') : {},
+        headers: form.type === 'stdio' ? {} : parseStringMap(form.headersText, '请求头'),
         enabled: form.enabled,
         disabledTools: editingName
           ? servers.find((server) => server.name === editingName)?.config.disabledTools || []
@@ -393,6 +393,7 @@ export default function McpSettingsPanel({ workspaceId }: { workspaceId?: string
           <select value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value as McpTransportType })} className={inputClass}>
             <option value="stdio">STDIO 本地进程</option>
             <option value="http">Streamable HTTP</option>
+            <option value="sse">SSE（HTTP+SSE）</option>
           </select>
         </label>
         {form.type === 'stdio' ? (
@@ -413,7 +414,7 @@ export default function McpSettingsPanel({ workspaceId }: { workspaceId?: string
         ) : (
           <>
             <label className="text-xs font-medium sm:col-span-2">URL
-              <input value={form.url} onChange={(event) => setForm({ ...form, url: event.target.value })} className={inputClass} placeholder="https://mcp.example.com/mcp" />
+              <input value={form.url} onChange={(event) => setForm({ ...form, url: event.target.value })} className={inputClass} placeholder={form.type === 'sse' ? 'https://mcp.example.com/sse' : 'https://mcp.example.com/mcp'} />
             </label>
             <label className="text-xs font-medium sm:col-span-2">请求头（JSON 对象，可使用 ${'{'}VAR{'}'}）
               <textarea value={form.headersText} onChange={(event) => setForm({ ...form, headersText: event.target.value })} rows={3} className={`${inputClass} h-auto py-2 font-mono text-xs`} />
@@ -454,7 +455,7 @@ export default function McpSettingsPanel({ workspaceId }: { workspaceId?: string
             <div className="flex flex-wrap items-center gap-2">
               <h3 id="mcp-detail-title" className="truncate text-xl font-semibold tracking-tight">{selected.name}</h3>
               <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${status.className}`}>{status.text}</span>
-              <span className="rounded-full bg-[#f2f2ef] px-2 py-1 text-[11px] text-[#777]">{selected.type === 'stdio' ? 'STDIO' : 'Streamable HTTP'}</span>
+              <span className="rounded-full bg-[#f2f2ef] px-2 py-1 text-[11px] text-[#777]">{selected.type === 'stdio' ? 'STDIO' : selected.type === 'sse' ? 'SSE' : 'Streamable HTTP'}</span>
             </div>
             <p className="mt-1 break-all text-xs text-[#777]">{selected.type === 'stdio' ? selected.config.command : selected.config.url}</p>
             <p className="mt-1 text-xs text-[#888]">{selected.tool_count} 个工具 · {selected.trusted ? '已确认信任' : '尚未确认信任'}</p>
@@ -549,7 +550,7 @@ export default function McpSettingsPanel({ workspaceId }: { workspaceId?: string
                       <span className="truncate text-sm font-semibold">{server.name}</span>
                       <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${status.className}`}>{status.text}</span>
                     </span>
-                    <span className="mt-1 block text-xs leading-5 text-[#777]">{server.type === 'stdio' ? 'STDIO' : 'Streamable HTTP'} · {server.tool_count} 个工具 · {server.trusted ? '已信任' : '未信任'}</span>
+                    <span className="mt-1 block text-xs leading-5 text-[#777]">{server.type === 'stdio' ? 'STDIO' : server.type === 'sse' ? 'SSE' : 'Streamable HTTP'} · {server.tool_count} 个工具 · {server.trusted ? '已信任' : '未信任'}</span>
                   </span>
                   <ChevronRight size={18} className="shrink-0 text-[#aaa] transition group-hover:translate-x-0.5 group-hover:text-[#555]" />
                 </button>
@@ -564,7 +565,7 @@ export default function McpSettingsPanel({ workspaceId }: { workspaceId?: string
         <div className="mt-6 flex flex-col items-center rounded-2xl border border-[#e6e6e2] bg-[#fbfbfa] px-6 py-12 text-center">
           <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f0f0ed]"><Server size={25} className="text-[#666]" /></span>
           <h4 className="mt-4 text-base font-semibold">尚未添加 MCP Server</h4>
-          <p className="mt-1 max-w-sm text-sm leading-6 text-[#777]">添加本地 STDIO 或远程 Streamable HTTP Server，连接后自动发现工具。</p>
+          <p className="mt-1 max-w-sm text-sm leading-6 text-[#777]">添加本地 STDIO 或远程 Streamable HTTP / SSE Server，连接后自动发现工具。</p>
           <button type="button" onClick={openCreate} className={`${primaryButtonClass} mt-5`}><Plus size={16} />添加 Server</button>
         </div>
       )}

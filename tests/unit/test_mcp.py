@@ -1,14 +1,19 @@
 """Tests for MCP configuration, adaptation, and official SDK lifecycle."""
 from __future__ import annotations
 
+import asyncio
 import json
+import socket
 import sys
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+import uvicorn
 from mcp import types
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -86,10 +91,60 @@ def test_parse_import_infers_transport_and_defaults_disabled() -> None:
 def test_parse_import_rejects_unknown_or_ambiguous_transport() -> None:
     with pytest.raises(McpConfigError, match="未知|无效"):
         parse_mcp_servers(
-            {"mcpServers": {"bad": {"type": "sse", "url": "https://example.com"}}}
+            {"mcpServers": {"bad": {"type": "websocket", "url": "https://example.com"}}}
         )
     with pytest.raises(McpConfigError, match="无法仅根据"):
         parse_mcp_servers({"mcpServers": {"bad": {"enabled": True}}})
+
+
+def test_parse_import_accepts_sse_transport() -> None:
+    configs = parse_mcp_servers(
+        {
+            "mcpServers": {
+                "amap": {
+                    "type": "sse",
+                    "url": "https://mcp.amap.com/sse?key=${AMAP_API_KEY}",
+                }
+            }
+        }
+    )
+
+    assert len(configs) == 1
+    assert configs[0].transport_type.value == "sse"
+    assert configs[0].enabled is False
+    assert configs[0].trusted is False
+
+
+def test_url_environment_reference_resolution_and_redaction(monkeypatch) -> None:
+    monkeypatch.setenv("AMAP_API_KEY", "secret-amap-key")
+    config = McpServerConfig(
+        name="amap",
+        type="sse",
+        url="https://mcp.amap.com/sse?key=${AMAP_API_KEY}",
+        trusted=True,
+        enabled=True,
+    )
+
+    assert config.resolved_url() == "https://mcp.amap.com/sse?key=secret-amap-key"
+    assert config.sanitized_dict()["url"] == "https://mcp.amap.com/sse?key=${AMAP_API_KEY}"
+    assert "secret-amap-key" not in config.redact("failed secret-amap-key")
+
+
+def test_url_literal_secret_is_sanitized_and_redacted() -> None:
+    config = McpServerConfig(
+        name="amap",
+        type="sse",
+        url="https://mcp.amap.com/sse?key=literal-key&city=beijing",
+        trusted=True,
+        enabled=True,
+    )
+
+    sanitized = config.sanitized_dict()["url"]
+    query = parse_qs(urlparse(sanitized).query)
+    assert query["key"] == ["***"]
+    assert query["city"] == ["beijing"]
+    assert "literal-key" not in sanitized
+    assert "literal-key" not in config.redact("failed literal-key")
 
 
 def test_env_reference_resolution_and_redaction(monkeypatch) -> None:
@@ -424,3 +479,101 @@ async def test_manager_discovers_and_calls_streamable_http() -> None:
             assert "http:hi" in json.dumps(result.content)
         finally:
             await manager.disconnect_all()
+
+
+@asynccontextmanager
+async def run_sse_server():
+    server = FastMCP(
+        "sse-test",
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=False
+        ),
+    )
+
+    @server.tool()
+    def echo(text: str) -> str:
+        return f"sse:{text}"
+
+    app = server.sse_app()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 0))
+    except PermissionError:
+        pytest.skip("当前环境禁止绑定回环端口，无法启动真实 SSE 测试服务")
+    port = sock.getsockname()[1]
+    sock.close()
+
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+    )
+    uvicorn_server = uvicorn.Server(config)
+    task = asyncio.create_task(uvicorn_server.serve())
+    for _ in range(200):
+        if uvicorn_server.started:
+            break
+        await asyncio.sleep(0.025)
+    if not uvicorn_server.started:
+        uvicorn_server.should_exit = True
+        await task
+        raise RuntimeError("SSE 测试服务启动失败")
+    try:
+        yield f"http://127.0.0.1:{port}/sse"
+    finally:
+        uvicorn_server.should_exit = True
+        await task
+
+
+@pytest.mark.asyncio
+async def test_manager_discovers_calls_and_disconnects_sse() -> None:
+    async with run_sse_server() as url:
+        config = McpServerConfig(
+            name="remote",
+            type="sse",
+            url=url,
+            trusted=True,
+            enabled=True,
+            call_timeout=15,
+        )
+        manager = McpManager([config])
+        try:
+            await manager.connect_all()
+            assert manager.status("remote").state is McpConnectionState.CONNECTED
+            assert {tool.name for tool in manager.status("remote").tools} == {"echo"}
+
+            registry = ToolRegistry()
+            assert await manager.register_tools(registry) == 1
+            adapter = registry.get("mcp__remote__echo")
+            assert adapter is not None
+            result = await adapter.execute({"text": "hi"}, {})
+            assert result.status == "success"
+            assert "sse:hi" in json.dumps(result.content)
+        finally:
+            await manager.disconnect_all()
+        assert manager.status("remote").state is McpConnectionState.DISCONNECTED
+
+
+@pytest.mark.asyncio
+async def test_untrusted_sse_is_not_connected_or_registered() -> None:
+    config = McpServerConfig(
+        name="untrusted-sse",
+        type="sse",
+        url="http://127.0.0.1:1/sse",
+        trusted=False,
+        enabled=True,
+        timeout=1,
+    )
+    manager = McpManager([config])
+    try:
+        await manager.connect_all()
+        registry = ToolRegistry()
+        await manager.register_tools(registry)
+        assert manager.status("untrusted-sse").state is McpConnectionState.DISCONNECTED
+        assert manager.status("untrusted-sse").display_state == "untrusted"
+        assert not any(
+            name.startswith("mcp__untrusted-sse__") for name in registry.tool_names()
+        )
+    finally:
+        await manager.disconnect_all()

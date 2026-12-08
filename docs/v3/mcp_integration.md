@@ -12,7 +12,7 @@ CodeHarness 作为 MCP Host，通过官方 MCP Python SDK 连接外部 MCP Serve
 
 ### 1.1 首版范围（P0）
 
-- 支持 STDIO 本地子进程与 Streamable HTTP 远程连接。
+- 支持 STDIO 本地子进程、Streamable HTTP 和新版客户端兼容的旧版 HTTP+SSE 远程连接。
 - 支持全局配置、表单添加、常见 `mcpServers` JSON 导入、静态 Header 与环境变量认证。
 - 支持工具发现、分页、注册、调用及结果适配。
 - 支持 Server 和单个 Tool 启停、手动刷新、手动重连。
@@ -23,10 +23,10 @@ CodeHarness 作为 MCP Host，通过官方 MCP Python SDK 连接外部 MCP Serve
 
 | 类别 | 功能 |
 | --- | --- |
-| 有实际需求后再评估（P1） | OAuth、旧版 HTTP+SSE、工作空间级配置、工具变更通知、自动重连 |
+| 有实际需求后再评估（P1） | OAuth、工作空间级配置、工具变更通知、自动重连 |
 | 不纳入当前设计 | MCP Registry/市场、工具检索与按需加载、Resources、Prompts、Sampling、Elicitation、MCP Apps、连接池、多租户平台、MCP Gateway、独立监控平台 |
 
-不为上述功能预建接口、占位模块、数据库表或任务调度器。若 SDK 自带某些能力，也不代表 CodeHarness 首版必须向用户开放。仅支持静态认证的首版不能连接 OAuth-only Server，应给出明确提示。
+不为上述功能预建接口、占位模块、数据库表或任务调度器。若 SDK 自带某些能力，也不代表 CodeHarness 首版必须向用户开放。仅支持静态认证的首版不能连接 OAuth-only Server，应给出明确提示。旧版 HTTP+SSE 属于兼容能力而非主推传输，用于高德等服务仍只暴露 `/sse` 端点的场景；新接入优先使用 Streamable HTTP。
 
 部署仍只需启动 CodeHarness；STDIO Server 由其启动为子进程，HTTP Server 由提供者自行运行。外部 Server 所需的 Node.js、Python 等运行环境由用户准备，不新增 CodeHarness 必须部署的服务或 Docker 容器。
 
@@ -42,7 +42,7 @@ flowchart TD
     CFG --> M[MCPManager]
     M --> SDK[官方 MCP Python SDK]
     SDK --> S1[本地 STDIO Server]
-    SDK --> S2[远程 HTTP Server]
+    SDK --> S2[远程 HTTP / SSE Server]
     M --> AD[工具定义与结果适配]
     AD --> REG[现有 Tool Registry]
     A[Agent Runtime] --> REG
@@ -85,6 +85,11 @@ mcp/
       "env": {"SERVICE_TOKEN": "${SERVICE_TOKEN}"},
       "enabled": false,
       "disabledTools": ["delete_document"]
+    },
+    "amap": {
+      "type": "sse",
+      "url": "https://mcp.amap.com/sse?key=${AMAP_API_KEY}",
+      "enabled": false
     }
   }
 }
@@ -95,11 +100,11 @@ mcp/
 | 字段 | 说明 |
 | --- | --- |
 | 对象键 | Server 唯一名称，非空；重名需确认覆盖 |
-| `type` | `stdio` 或 `http`（Streamable HTTP） |
+| `type` | `stdio`、`http`（Streamable HTTP）或 `sse`（旧版 HTTP+SSE） |
 | `command` / `args` | STDIO 必填启动命令 / 参数数组（可空） |
 | `env` | 可选环境变量，支持凭证引用 |
 | `cwd` | 可选 STDIO 工作目录 |
-| `url` | HTTP 必填地址 |
+| `url` | HTTP/SSE 必填地址；支持在 URL 中嵌入 `${ENV_VAR}` 引用 |
 | `headers` | 可选 HTTP 请求头，支持凭证引用 |
 | `enabled` | 是否启用；新增或导入未明确启用时默认为 false |
 | `disabledTools` | 禁用的原始工具名列表，默认空 |
@@ -115,7 +120,7 @@ mcp/
 
 `enabled` 是用户期望的启用状态，不是连接成功或信任的证明。信任记录由应用控制，不能从导入 JSON 继承；启动命令、参数、工作目录、地址或认证等重要配置改变时，重新确认信任。复用现有审批/设置能力保存该记录，不另建信任平台。
 
-`${VAR}` 表示环境变量或已有凭证系统支持的引用；仅在连接或启动时解析，不写入普通日志、返回给前端或注入模型。无现成秘密存储时优先支持环境变量引用，不自建密钥管理系统，也不声称普通 JSON 明文存储是安全凭证库。
+`${VAR}` 表示环境变量或已有凭证系统支持的引用；可用于 `env`、`headers` 和 `url`，仅在连接或启动时解析，不写入普通日志、返回给前端或注入模型。URL 中 `key`、`token`、`secret`、`password` 等查询参数如果填写字面值，API 和导出只显示 `***`，编辑未替换时按原值合并。无现成秘密存储时优先支持环境变量引用，不自建密钥管理系统，也不声称普通 JSON 明文存储是安全凭证库。
 
 ## 4. MCPManager 实现
 
@@ -139,7 +144,7 @@ async def close_all(): ...
 SDK 使用顺序（伪代码，非 SDK 真实 API）：
 
 ```text
-进入 SDK 管理的 STDIO / Streamable HTTP 客户端上下文
+进入 SDK 管理的 STDIO / Streamable HTTP / HTTP+SSE 客户端上下文
     建立连接并完成 SDK 所需的协议初始化
     分页发现工具，校验并发布工具快照
     在连接有效期间处理工具调用和刷新请求
@@ -225,7 +230,7 @@ sequenceDiagram
 | 添加页/弹窗 | 表单添加、JSON 导入、信任确认、保存并启用；连接失败可查看错误 |
 | Server 详情页 | 编辑、删除、重连、刷新、工具名称和描述、单个工具启停 |
 
-添加表单：名称；连接方式（STDIO / Streamable HTTP）；STDIO 显示命令和参数数组，HTTP 显示 URL；高级选项显示 env、cwd 或 headers。不要求用户输入工具名称、描述及 Schema，连接成功自动发现。导入配置自动填充，不要求重复填写。秘密字段脱敏，不把存储的明文凭证回显到页面。
+添加表单：名称；连接方式（STDIO / Streamable HTTP / SSE）；STDIO 显示命令和参数数组，HTTP 与 SSE 显示 URL；高级选项显示 env、cwd 或 headers。不要求用户输入工具名称、描述及 Schema，连接成功自动发现。导入配置自动填充，不要求重复填写。秘密字段脱敏，不把存储的明文凭证回显到页面。
 
 `/mcp` 由已有斜杠命令系统直接处理，不发送给 LLM。Web 端打开 MCP 管理页或已有设置面板；若存在 CLI，可展示简洁列表或利用已有管理交互，不额外实现七套子命令。
 
@@ -252,18 +257,18 @@ sequenceDiagram
 - **故障隔离：** 一个 Server 连接/调用失败只影响该 Server 或本次工具调用，不让整个 Agent 崩溃；资源关闭失败复用现有日志记录。
 - **超时与取消：** 使用 SDK/现有超时和取消机制；写入、删除等工具超时可能已产生副作用，不自动重放。禁用只能阻止后续调用，不保证已执行操作回滚。
 
-错误直接复用已有错误类型和 Tool Result；只需要区分配置错误、未信任/权限拒绝、认证失败、连接失败、超时/取消、工具不可用、参数或 Server 执行错误等实际场景，不为每个协议错误建立新的异常类。OAuth-only 和旧版 SSE Server 提示首版不支持；不能假装已连接成功。
+错误直接复用已有错误类型和 Tool Result；只需要区分配置错误、未信任/权限拒绝、认证失败、连接失败、超时/取消、工具不可用、参数或 Server 执行错误等实际场景，不为每个协议错误建立新的异常类。OAuth-only Server 明确提示暂不支持；旧版 SSE Server 已支持，但不能假装连接成功或隐藏认证失败。
 
 ## 8. 开发计划与验收标准
 
 ### 阶段一：打通 MCP 调用
 
 - [ ] 检查现有配置存储、Runtime 生命周期、工具接口、权限和前端设置模块，确定接入点及 SDK 版本。
-- [ ] 增加最小 MCP 配置模型、解析和信任确认，支持 STDIO / HTTP 及静态认证。
+- [ ] 增加最小 MCP 配置模型、解析和信任确认，支持 STDIO / HTTP / SSE 及静态认证。
 - [ ] 实现 MCPManager，完成连接、初始化、分页发现、直接调用及关闭。
 - [ ] 测试本地与 HTTP 测试 Server、错误凭证、超时和子进程清理。
 
-验收：不依赖 LLM，能通过后端测试发现并成功调用两种传输的工具，错误能被隔离并释放资源。
+验收：不依赖 LLM，能通过后端测试发现并成功调用三种传输的工具，错误能被隔离并释放资源。
 
 ### 阶段二：接入 Agent Runtime
 
@@ -287,7 +292,7 @@ sequenceDiagram
 
 | 场景 | 预期结果 |
 | --- | --- |
-| STDIO、HTTP 正常连接；多页工具列表 | 正确发现并调用所有允许的工具 |
+| STDIO、HTTP、SSE 正常连接；多页工具列表 | 正确发现并调用所有允许的工具 |
 | 两个 Server 同名工具；规范化后重名 | 唯一映射，调用路由正确 |
 | 导入重名、非法配置、未知传输 | 明确确认或报错，不误启动 |
 | 未信任配置、权限拒绝、工具或 Server 已禁用 | 不启动未授权程序，不调用被禁用或拒绝的工具 |

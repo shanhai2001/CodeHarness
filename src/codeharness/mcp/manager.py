@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp import ClientSession, StdioServerParameters, types
+from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 
@@ -169,6 +170,15 @@ class _ServerRuntime:
                         cwd=self.config.resolved_cwd(),
                     )
                 )
+            elif self.config.transport_type is McpTransportType.SSE:
+                sse_options: dict[str, Any] = {
+                    "headers": self.config.resolved_headers() or None,
+                    "timeout": self.config.timeout,
+                    "sse_read_timeout": max(self.config.call_timeout, 300.0),
+                }
+                if self._http_client_factory is not None:
+                    sse_options["httpx_client_factory"] = self._http_client_factory
+                transport = sse_client(self.config.resolved_url(), **sse_options)
             else:
                 http_options: dict[str, Any] = {
                     "headers": self.config.resolved_headers() or None,
@@ -176,7 +186,10 @@ class _ServerRuntime:
                 }
                 if self._http_client_factory is not None:
                     http_options["httpx_client_factory"] = self._http_client_factory
-                transport = streamablehttp_client(self.config.url or "", **http_options)
+                transport = streamablehttp_client(
+                    self.config.resolved_url(),
+                    **http_options,
+                )
 
             async with transport as streams:
                 read_stream, write_stream = streams[0], streams[1]

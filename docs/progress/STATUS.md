@@ -1,15 +1,16 @@
 # CodeHarness 开发进度
 
 ## MCP 接入（2026-12-07）
-- 工作包：按 `docs/v3/mcp_integration.md` 接入官方 MCP Python SDK，打通 STDIO / Streamable HTTP 连接、工具发现、审批调用和管理界面。
+- 工作包：按 `docs/v3/mcp_integration.md` 接入官方 MCP Python SDK，打通 STDIO / Streamable HTTP / SSE 连接、工具发现、审批调用和管理界面。
 - 已完成：锁定 `mcp==1.30.0`；新增配置校验、`mcpServers` 导入、`${ENV}` 引用解析、脱敏和连接指纹；每个 Server 使用独立 owner task 管理 SDK 上下文，支持分页发现、刷新、重连、超时、断连和关闭清理。
 - 已完成：MCP 工具以 `mcp__<server>__<tool>` 确定性命名注册，结果适配文本、结构化内容、资源引用和多媒体省略标记；所有 MCP 工具标记为外部不可信，必须经过现有 ToolExecutor 审批。刷新或断连时按 Server 替换/撤销完整工具快照。
 - 已完成：新增 `/api/mcp/servers` 列表、创建/导入、编辑、删除、重连/刷新和脱敏导出接口；未信任配置不能启用或自动启动。Web Runtime 和 CLI Runtime 均接入 MCP Manager。
 - 已完成：设置页新增 `MCP Servers`，支持列表、添加/编辑、JSON 导入、导出、信任确认、启停、重连、刷新、工具级启停和错误展示；输入 `/mcp` 直接打开管理面板，不发送给 LLM。
-- 验证：MCP 定向测试 `14 passed`；MCP 相邻后端回归 `82 passed`；Ruff、`compileall` 和 `git diff --check` 通过；前端 `type-check`、`lint`、生产构建通过。
-- 全量后端：`476 passed, 1 skipped, 2 failed`。两项失败仍是既有 `test_oversized_input_fails_before_model` 和 `test_large_history_fails_instead_of_discarding`，原因是当前环境 `tiktoken` 对 32,000 个 `x` 的估算未达到测试预期上限；本次未修改分词器和该测试。
+- 已完成：新增旧版 HTTP+SSE 传输，兼容仍只提供 `/sse` 端点的远程服务；配置、API 和前端连接方式均支持 `sse`。URL 支持 `${ENV_VAR}` 嵌入引用，连接时解析，错误信息脱敏；URL 中 `key`、`token`、`secret` 等字面查询参数在 API 和导出中显示为 `***`，编辑时按原值合并。
+- 验证：MCP 定向测试 `21 passed`，其中使用临时 Uvicorn + FastMCP SSE Server 真实验证连接、工具发现、工具调用和关闭；MCP 相邻后端回归 `89 passed`；Ruff 和 `git diff --check` 通过；前端 `lint`、`type-check`、生产构建通过。
+- 全量后端：`483 passed, 1 skipped, 2 failed`。两项失败仍是既有 `test_oversized_input_fails_before_model` 和 `test_large_history_fails_instead_of_discarding`，原因是当前环境 `tiktoken` 对 32,000 个 `x` 的估算未达到测试预期上限；本次未修改分词器和该测试。
 - 浏览器验收：使用临时 STDIO MCP Server 实测设置页添加、信任启用、工具发现、工具启停、刷新、重连、JSON 导入、脱敏导出、删除和 `/mcp` 入口；未信任导入配置保持禁用且不发现工具；后端日志确认 `/mcp` 未产生运行请求。Agent Runtime 通过 mock 模型验证了审批后实际调用 MCP 工具并继续推理。
-- 限制：首版仅支持 STDIO 和 Streamable HTTP 静态认证，不支持 OAuth、旧版 HTTP+SSE、Resources/Prompts/Sampling；审批不是沙箱，外部 Server 仍拥有其运行账号权限。未连接真实第三方远程 MCP 服务进行人工验收。
+- 限制：支持 STDIO、Streamable HTTP、HTTP+SSE 的静态认证，不支持 OAuth、Resources/Prompts/Sampling；旧版 SSE 为兼容能力，新接入优先 Streamable HTTP。审批不是沙箱，外部 Server 仍拥有其运行账号权限。当前环境未设置 `AMAP_API_KEY`，因此未连接真实高德服务验收；本地 SSE 端到端已通过。
 - 清理：浏览器验收结束后已删除临时 MCP 配置，临时数据目录内无残留 Server；临时验收脚本目录因删除操作需用户明确授权而保留在 `/private/tmp/codeharness-mcp-e2e`。
 - 下一步：等待用户确认提交/合并和推送；这些操作均需用户明确授权。
 

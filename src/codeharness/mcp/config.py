@@ -4,11 +4,11 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -22,10 +22,64 @@ class McpTransportType(StrEnum):
 
     STDIO = "stdio"
     HTTP = "http"
+    SSE = "sse"
 
 
 _ENV_REFERENCE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+_ENV_REFERENCE_ANYWHERE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_SECRET_QUERY_PARAMS = {
+    "access_token",
+    "apikey",
+    "api_key",
+    "client_secret",
+    "key",
+    "password",
+    "secret",
+    "sig",
+    "signature",
+    "token",
+}
+
+
+def _secret_query_value(name: str) -> bool:
+    return name.lower().replace("-", "_") in _SECRET_QUERY_PARAMS
+
+
+def _rewrite_secret_query(url: str, replacer: Callable[[str, str], str]) -> str:
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    rewritten = [
+        (name, replacer(name, value) if _secret_query_value(name) else value)
+        for name, value in params
+    ]
+    query = urlencode(rewritten, safe="{}*$")
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+
+
+def sanitize_url(url: str | None) -> str | None:
+    """Mask literal sensitive query values while preserving env references."""
+    if not url:
+        return url
+
+    def mask(_name: str, value: str) -> str:
+        return value if _ENV_REFERENCE.match(value) else "***"
+
+    return _rewrite_secret_query(url, mask)
+
+
+def merge_url_secrets(existing_url: str | None, incoming_url: str | None) -> str | None:
+    """Restore masked query values from the stored URL during an update."""
+    if not existing_url or not incoming_url or "***" not in incoming_url:
+        return incoming_url
+    existing = dict(parse_qsl(urlsplit(existing_url).query, keep_blank_values=True))
+
+    def restore(name: str, value: str) -> str:
+        return existing.get(name, value) if value == "***" else value
+
+    return _rewrite_secret_query(incoming_url, restore)
 
 
 def _validate_name(value: str) -> str:
@@ -150,6 +204,18 @@ class McpServerConfig(BaseModel):
         """Resolve header references for an HTTP connection."""
         return {key: _resolve_reference(value, f"请求头 {key}") for key, value in self.headers.items()}
 
+    def resolved_url(self) -> str:
+        """Resolve an environment reference embedded in the server URL."""
+        if not self.url:
+            return ""
+        return _ENV_REFERENCE_ANYWHERE.sub(
+            lambda match: _resolve_reference(
+                match.group(0),
+                f"MCP URL 引用的环境变量 {match.group(1)}",
+            ),
+            self.url,
+        )
+
     def resolved_cwd(self) -> str | None:
         """Return an absolute working directory or None."""
         return str(Path(self.cwd).expanduser().resolve()) if self.cwd else None
@@ -176,7 +242,7 @@ class McpServerConfig(BaseModel):
             "command": self.command,
             "args": self.args,
             "cwd": self.cwd,
-            "url": self.url,
+            "url": sanitize_url(self.url),
             "env": {
                 key: value if _ENV_REFERENCE.match(value) else "***"
                 for key, value in self.env.items()
@@ -213,6 +279,14 @@ class McpServerConfig(BaseModel):
                     secrets.add(secret)
             elif raw:
                 secrets.add(raw)
+        if self.url:
+            for name, value in parse_qsl(urlsplit(self.url).query, keep_blank_values=True):
+                if _secret_query_value(name) and value and not _ENV_REFERENCE.match(value):
+                    secrets.add(value)
+            for match in _ENV_REFERENCE_ANYWHERE.finditer(self.url):
+                secret = os.environ.get(match.group(1))
+                if secret:
+                    secrets.add(secret)
         for secret in sorted(secrets, key=len, reverse=True):
             text = text.replace(secret, "***")
         return text

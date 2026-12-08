@@ -11,6 +11,7 @@ from codeharness.mcp.config import (
     McpServerConfig,
     McpTransportType,
     export_mcp_servers,
+    merge_url_secrets,
     parse_mcp_servers,
 )
 from codeharness.mcp.manager import (
@@ -39,6 +40,7 @@ __all__ = [
     "McpTransportType",
     "adapt_call_result",
     "export_mcp_servers",
+    "merge_url_secrets",
     "normalize_tool_name",
     "parse_mcp_servers",
     "unique_tool_name",

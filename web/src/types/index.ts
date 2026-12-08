@@ -152,7 +152,7 @@ export interface ProviderMutation {
   enabled?: boolean;
 }
 
-export type McpTransportType = 'stdio' | 'http';
+export type McpTransportType = 'stdio' | 'http' | 'sse';
 export type McpServerStatus =
   | 'disconnected'
   | 'connecting'

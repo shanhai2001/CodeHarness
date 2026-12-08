@@ -16,6 +16,7 @@ from codeharness.mcp import (
     McpServerConfig,
     McpServerStatus,
     export_mcp_servers,
+    merge_url_secrets,
     parse_mcp_servers,
 )
 
@@ -28,7 +29,7 @@ class McpServerInput(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     name: str = Field(min_length=1, max_length=100)
-    type: Literal["stdio", "http"] | None = None
+    type: Literal["stdio", "http", "sse"] | None = None
     command: str | None = None
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
@@ -62,7 +63,7 @@ class McpServerUpdate(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    type: Literal["stdio", "http"] | None = None
+    type: Literal["stdio", "http", "sse"] | None = None
     command: str | None = None
     args: list[str] | None = None
     env: dict[str, str] | None = None
@@ -193,7 +194,7 @@ def _patched_config(
     if "cwd" in fields:
         values["cwd"] = request.cwd
     if "url" in fields:
-        values["url"] = request.url
+        values["url"] = merge_url_secrets(existing.url, request.url)
     if "headers" in fields:
         values["headers"] = merge_secret_values(existing.headers, request.headers or {})
     if "disabledTools" in fields:

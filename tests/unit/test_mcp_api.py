@@ -55,6 +55,26 @@ def test_patch_preserves_literal_secret_when_placeholder_is_submitted() -> None:
     assert updated.sanitized_dict()["env"]["TOKEN"] == "***"
 
 
+def test_patch_preserves_literal_url_secret_when_placeholder_is_submitted() -> None:
+    existing = McpServerConfig(
+        name="amap",
+        type="sse",
+        url="https://mcp.amap.com/sse?key=literal-key&city=beijing",
+        trusted=True,
+        enabled=False,
+    )
+
+    updated = _patched_config(
+        existing,
+        McpServerUpdate(url="https://mcp.amap.com/sse?key=***&city=shanghai"),
+    )
+
+    assert updated.url == "https://mcp.amap.com/sse?key=literal-key&city=shanghai"
+    assert updated.sanitized_dict()["url"] == (
+        "https://mcp.amap.com/sse?key=***&city=shanghai"
+    )
+
+
 @asynccontextmanager
 async def mcp_client(tmp_path: Path):
     database = Database(tmp_path / "mcp-api.db")
@@ -200,3 +220,32 @@ async def test_mcp_api_rejects_enable_without_trust(tmp_path: Path) -> None:
         )
         assert rejected.status_code == 422
         assert "信任" in rejected.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_api_accepts_and_exports_sse_configuration(tmp_path: Path) -> None:
+    async with mcp_client(tmp_path) as (client, _registry):
+        created = await client.post(
+            "/api/mcp/servers",
+            json={
+                "server": {
+                    "name": "amap",
+                    "type": "sse",
+                    "url": "https://mcp.amap.com/sse?key=${AMAP_API_KEY}",
+                    "enabled": False,
+                    "trusted": False,
+                },
+                "workspace_id": "workspace",
+            },
+        )
+        assert created.status_code == 200, created.text
+        item = created.json()["servers"][0]
+        assert item["type"] == "sse"
+        assert item["status"] == "disabled"
+        assert item["config"]["url"] == "https://mcp.amap.com/sse?key=${AMAP_API_KEY}"
+
+        exported = await client.get("/api/mcp/export")
+        assert exported.status_code == 200
+        exported_server = exported.json()["mcpServers"]["amap"]
+        assert exported_server["type"] == "sse"
+        assert exported_server["url"] == "https://mcp.amap.com/sse?key=${AMAP_API_KEY}"
